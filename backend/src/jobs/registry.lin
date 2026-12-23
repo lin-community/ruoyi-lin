@@ -20,12 +20,12 @@ pub struct JobRegistry {
 	handlers: Map[String, cron.JobFn]
 	counters: ^JobCounters
 	lock: Channel[Bool]
-	store: db.MemoryStore
+	store: db.RuoyiStore
 }
 
 def JobRegistry {
 	/// Builds the whitelisted job registry and schedules active seed jobs.
-	pub fun New(store: db.MemoryStore, cacheSvc: security.CacheService) -> JobRegistry {
+	pub fun New(store: db.RuoyiStore, cacheSvc: security.CacheService) -> JobRegistry {
 		let lock = Channel[Bool].New(1)
 		_ = lock.TrySend(true)
 		let counters = box JobCounters{ runsByTarget: [:] }

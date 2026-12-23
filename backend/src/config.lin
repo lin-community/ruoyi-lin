@@ -1,7 +1,8 @@
 //! Application configuration for RuoYi-Lin backend.
 //!
 //! Supports `MemoryStore` (default zero-dep), `KvStore` (optional snapshot persistence),
-//! and `MysqlStore` (production MySQL + parameterized `sql_builder`).
+//! `SqlStore` MySQL (`RUOYI_STORE=mysql`), and `SqlStore` PostgreSQL (`RUOYI_STORE=postgres`),
+//! both backed by `lin-community/db` + `lin-community/orm`.
 
 import sprout
 import std.os
@@ -12,6 +13,7 @@ pub enum StoreMode {
 	Memory
 	Kv
 	Mysql
+	Postgres
 }
 
 def StoreMode: Eq {
@@ -26,6 +28,7 @@ def StoreMode: ToString {
 			.Memory => "memory"
 			.Kv => "kv"
 			.Mysql => "mysql"
+			.Postgres => "postgres"
 		}
 	}
 }
@@ -60,6 +63,9 @@ pub struct RuoyiConfig {
 	pub storeMode: StoreMode = .Memory
 	pub kvPath: String = "ruoyi_snapshot.kv"
 	pub mysqlDsn: String = ""
+	pub postgresUrl: String = ""
+	pub dbMaxOpen: I64 = 16
+	pub dbMaxIdle: I64 = 4
 	pub cacheMode: CacheMode = .Memory
 	pub redisAddr: String = "127.0.0.1:6379"
 	pub redisPassword: String = ""
@@ -111,6 +117,7 @@ fun ParseStoreMode(raw: String) -> StoreMode {
 	let s = raw.Trim().ToAsciiLower()
 	if s == "kv" { return .Kv }
 	if s == "mysql" { return .Mysql }
+	if s == "postgres" || s == "postgresql" || s == "pg" { return .Postgres }
 	.Memory
 }
 
@@ -159,6 +166,7 @@ def RuoyiConfig {
 			storeMode: ParseStoreMode(EnvOr("RUOYI_STORE", "memory"))
 			kvPath: EnvOr("RUOYI_KV_PATH", "ruoyi_snapshot.kv")
 			mysqlDsn: EnvOr("RUOYI_MYSQL_DSN", "")
+			postgresUrl: EnvOr("RUOYI_POSTGRES_URL", "")
 			cacheMode: ParseCacheMode(EnvOr("RUOYI_CACHE", "memory"))
 			redisAddr: EnvOr("RUOYI_REDIS_ADDR", "127.0.0.1:6379")
 			redisPassword: EnvOr("RUOYI_REDIS_PASSWORD", "")

@@ -1,0 +1,86 @@
+//! Standard GM/T 0004-2012 SM3 vectors and exact decimal amount validation tests.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+
+@Test
+fun TestSm3OfficialVectors(t: ^testing.Test) {
+	// GM/T 0004-2012 Test Vector 1: "abc"
+	t.Equal(Sm3HexString("abc"), "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0", "SM3('abc') matches GM/T 0004-2012")
+	// GM/T 0004-2012 Test Vector 2: "abcd" repeated 16 times (64 bytes)
+	let msg64 = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"
+	t.Equal(Sm3HexString(msg64), "debe9ff92275b8a138604889c18e5a4d6fdb70e5387e5765293dcba39c0c5732", "SM3(64-byte 'abcd'*16) matches GM/T 0004-2012")
+	// Empty string digest stability
+	t.Equal(Sm3HexString(""), "1ab21d8355cfa17f8e61194831e81a8f22bec8c728fefb747ed035eb5082aa2b", "SM3('') matches standard vector")
+	// Constant-time payload verification
+	let digest = DigestPayloadSm3("ruoyi-lin-v1.1")
+	t.Assert(VerifyPayloadSm3("ruoyi-lin-v1.1", digest), "matching digest passes")
+	t.Assert(VerifyPayloadSm3("ruoyi-lin-v1.1", digest.ToAsciiUpper()), "uppercase hex accepted")
+	t.Assert(!VerifyPayloadSm3("ruoyi-lin-v1.2", digest), "tampered payload rejected")
+}
+
+@Test
+fun TestDecimalAmountValidationAndBoundaries(t: ^testing.Test) {
+	// Valid currency amounts
+	match ValidateCurrencyAmount("0") {
+		.Ok(p) => {
+			t.Equal(p.minorUnits, 0, "0 minor")
+			t.Equal(p.normalized, "0.00", "0 normalized")
+		}
+		.Err(e) => t.Assert(false, "expected ok: " + e.ToString())
+	}
+	match ValidateCurrencyAmount("12.5") {
+		.Ok(p) => {
+			t.Equal(p.minorUnits, 1250, "12.5 minor")
+			t.Equal(p.normalized, "12.50", "12.5 normalized")
+		}
+		.Err(e) => t.Assert(false, "expected ok: " + e.ToString())
+	}
+	match ValidateCurrencyAmount("999999999999999.99") {
+		.Ok(p) => {
+			t.Equal(p.normalized, "999999999999999.99", "max 15-int-digit currency")
+		}
+		.Err(e) => t.Assert(false, "expected ok: " + e.ToString())
+	}
+	// Negative zero normalizes cleanly to positive 0.00
+	match ValidateCurrencyAmount("-0.00") {
+		.Ok(p) => {
+			t.Assert(!p.negative, "-0.00 normalized non-negative")
+			t.Equal(p.normalized, "0.00", "-0.00 -> 0.00")
+		}
+		.Err(e) => t.Assert(false, "expected ok for -0.00: " + e.ToString())
+	}
+
+	// Adversarial / invalid inputs
+	t.Assert(!IsValidAmount("", 2, false), "empty rejected")
+	t.Assert(!IsValidAmount(" 10.00", 2, false), "leading space rejected")
+	t.Assert(!IsValidAmount("10.00 ", 2, false), "trailing space rejected")
+	t.Assert(!IsValidAmount("1.234", 2, false), "scale+1 rejected")
+	t.Assert(!IsValidAmount("-1.00", 2, false), "negative rejected when disallowed")
+	t.Assert(IsValidAmount("-1.00", 2, true), "negative accepted when allowed")
+	t.Assert(!IsValidAmount("1e5", 2, false), "scientific notation rejected")
+	t.Assert(!IsValidAmount("12.3.4", 2, false), "double decimal dot rejected")
+	t.Assert(!IsValidAmount(".99", 2, false), "missing integer part rejected")
+	t.Assert(!IsValidAmount("12.", 2, false), "trailing decimal dot rejected")
+	t.Assert(!IsValidAmount("1000000000000000.00", 2, false), "16 integer digits rejected")
+
+	// Zero-allowed flag check
+	let nonZeroLimits = AmountLimits{
+		maxIntDigits: 15
+		maxScale: 2
+		allowNegative: false
+		allowZero: false
+	}
+	match ValidateAmount("0.00", nonZeroLimits) {
+		.Ok(_) => t.Assert(false, "zero must be rejected when allowZero=false")
+		.Err(e) => t.Equal(e.kind, AmountErrorKind.ZeroNotAllowed, "error kind ZeroNotAllowed")
+	}
+
+	// NormalizeAmount helper
+	match NormalizeAmount("42", 2) {
+		.Ok(s) => t.Equal(s, "42.00", "integer normalized to 2 decimals")
+		.Err(e) => t.Assert(false, "normalize failed: " + e.ToString())
+	}
+}

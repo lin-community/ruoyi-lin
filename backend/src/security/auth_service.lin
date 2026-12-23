@@ -27,12 +27,12 @@ pub struct AuthService {
 	maxLoginFailures: I64
 	lockDurationMs: I64
 	cacheSvc: CacheService
-	store: db.MemoryStore
+	store: db.RuoyiStore
 	loginLimiter: resilience.KeyedLimiter
 }
 
 def AuthService {
-	pub fun New(jwtSecret: String, jwtTtlSec: I64, maxLoginFailures: I64, lockDurationMs: I64, cacheSvc: CacheService, store: db.MemoryStore) -> AuthService ! sprout.AppError {
+	pub fun New(jwtSecret: String, jwtTtlSec: I64, maxLoginFailures: I64, lockDurationMs: I64, cacheSvc: CacheService, store: db.RuoyiStore) -> AuthService ! sprout.AppError {
 		let lim = match resilience.KeyedLimiter.New(60, 60_000, 16384) {
 			.Ok(l) => l
 			.Err(e) => return .Err(sprout.AppError.InvalidConfig("login limiter init failed: " + e.ToString()))

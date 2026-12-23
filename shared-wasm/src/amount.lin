@@ -1,0 +1,250 @@
+//! Exact fixed-point decimal amount validation (zero floating-point rounding drift).
+//!
+//! Pure Lin with zero IO or platform dependencies; safe on native, WASM, and JS targets.
+
+/// Classification of decimal amount validation failures.
+pub enum AmountErrorKind {
+	Empty
+	InvalidSyntax
+	TooManyDecimals
+	NegativeNotAllowed
+	ZeroNotAllowed
+	Overflow
+}
+
+def AmountErrorKind: Eq {
+	pub fun Eq(self, other: AmountErrorKind) -> Bool {
+		self.ToString() == other.ToString()
+	}
+}
+
+def AmountErrorKind: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.Empty => "Empty"
+			.InvalidSyntax => "InvalidSyntax"
+			.TooManyDecimals => "TooManyDecimals"
+			.NegativeNotAllowed => "NegativeNotAllowed"
+			.ZeroNotAllowed => "ZeroNotAllowed"
+			.Overflow => "Overflow"
+		}
+	}
+}
+
+/// Structured error returned by amount validation routines.
+pub struct AmountError {
+	pub kind: AmountErrorKind
+	pub message: String
+}
+
+def AmountError: ToString {
+	pub fun ToString(self) -> String {
+		"amount " + self.kind.ToString() + ": " + self.message
+	}
+}
+
+/// Hard validation limits for financial amounts.
+pub struct AmountLimits {
+	pub maxIntDigits: I64 = 15
+	pub maxScale: I64 = 2
+	pub allowNegative: Bool = false
+	pub allowZero: Bool = true
+}
+
+def AmountLimits {
+	/// Standard currency limits: up to 15 integer digits, 2 decimal places, non-negative.
+	pub fun Currency() -> AmountLimits {
+		AmountLimits{
+			maxIntDigits: 15
+			maxScale: 2
+			allowNegative: false
+			allowZero: true
+		}
+	}
+}
+
+/// Validated exact fixed-scale monetary amount (`minorUnits * 10^-scale`).
+pub struct ParsedAmount {
+	pub negative: Bool
+	pub minorUnits: I64
+	pub scale: I64
+	pub normalized: String
+}
+
+@NoGC
+fun IsDigit(b: U8) -> Bool {
+	b >= b'0' && b <= b'9'
+}
+
+fun Pow10I64(exp: I64) -> I64 {
+	var res: I64 = 1
+	var i: I64 = 0
+	for i < exp {
+		res = res * 10
+		i += 1
+	}
+	res
+}
+
+/// Formats integer minor units with exact `scale` fractional digits (e.g. `12345, 2 -> "123.45"`).
+pub fun FormatMinorUnits(minorUnits: I64, scale: I64) -> String {
+	if scale <= 0 { return minorUnits.ToString() }
+	let neg = minorUnits < 0
+	let absVal = if neg { -minorUnits } else { minorUnits }
+	let factor = Pow10I64(scale)
+	let intPart = absVal / factor
+	let fracPart = absVal % factor
+	let fracStr = fracPart.ToString()
+	let sb = StringBuilder.WithCapacity(32)
+	if neg {
+		sb.Append("-")
+	}
+	sb.Append(intPart.ToString())
+	sb.Append(".")
+	var pad = scale - fracStr.Len()
+	for pad > 0 {
+		sb.AppendByte(b'0')
+		pad -= 1
+	}
+	sb.Append(fracStr)
+	sb.Build()
+}
+
+/// Validates and normalizes an exact decimal amount string with zero floating-point conversion.
+///
+/// Rejects whitespace, scientific notation (`e`/`E`), multiple decimal points, non-ASCII digits,
+/// excess fractional precision, disallowed signs/zero, and `I64` overflow.
+pub fun ValidateAmount(raw: String, limits: AmountLimits) -> ParsedAmount ! AmountError {
+	let bs = raw.Bytes()
+	let n = bs.Len()
+	if n == 0 {
+		return .Err(AmountError{ kind: .Empty; message: "amount must not be empty" })
+	}
+	if limits.maxScale < 0 || limits.maxScale > 8 {
+		return .Err(AmountError{ kind: .Overflow; message: "maxScale must be within 0..8" })
+	}
+	if limits.maxIntDigits < 1 || limits.maxIntDigits + limits.maxScale > 18 {
+		return .Err(AmountError{
+			kind: .Overflow
+			message: "total digit budget exceeds safe I64 range"
+		})
+	}
+
+	var pos: I64 = 0
+	var neg = false
+	if bs[0] == b'-' {
+		neg = true
+		pos = 1
+	} else if bs[0] == b'+' {
+		pos = 1
+	}
+	if pos >= n {
+		return .Err(AmountError{ kind: .InvalidSyntax; message: "missing digits after sign" })
+	}
+
+	var dotPos: I64 = -1
+	var i = pos
+	for i < n {
+		let b = bs[i]
+		if b == b'.' {
+			if dotPos >= 0 {
+				return .Err(AmountError{ kind: .InvalidSyntax; message: "multiple decimal points" })
+			}
+			dotPos = i
+		} else if !IsDigit(b) {
+			return .Err(AmountError{ kind: .InvalidSyntax; message: "invalid character in amount" })
+		}
+		i += 1
+	}
+
+	let intEnd = if dotPos >= 0 { dotPos } else { n }
+	let fracStart = if dotPos >= 0 { dotPos + 1 } else { n }
+	let intLen = intEnd - pos
+	let fracLen = n - fracStart
+	if intLen == 0 {
+		return .Err(AmountError{
+			kind: .InvalidSyntax
+			message: "missing integer part before decimal point"
+		})
+	}
+	if dotPos >= 0 && fracLen == 0 {
+		return .Err(AmountError{
+			kind: .InvalidSyntax
+			message: "missing fractional digits after decimal point"
+		})
+	}
+	if fracLen > limits.maxScale {
+		return .Err(AmountError{
+			kind: .TooManyDecimals
+			message: "fractional digits exceed maxScale (" + limits.maxScale.ToString() + ")"
+		})
+	}
+
+	// Count significant integer digits after leading zeros.
+	var sigStart = pos
+	for sigStart < intEnd && bs[sigStart] == b'0' {
+		sigStart += 1
+	}
+	let sigIntDigits = intEnd - sigStart
+	if sigIntDigits > limits.maxIntDigits {
+		return .Err(AmountError{
+			kind: .Overflow
+			message: "integer digits exceed maxIntDigits (" + limits.maxIntDigits.ToString() + ")"
+		})
+	}
+
+	let maxSafeI64: I64 = 9223372036854775807
+	var acc: I64 = 0
+	var p = sigStart
+	for p < intEnd {
+		let d = (bs[p] - b'0') as I64
+		if acc > (maxSafeI64 - d) / 10 {
+			return .Err(AmountError{ kind: .Overflow; message: "amount overflows I64" })
+		}
+		acc = acc * 10 + d
+		p += 1
+	}
+	var fp = fracStart
+	for fp < n {
+		let d = (bs[fp] - b'0') as I64
+		if acc > (maxSafeI64 - d) / 10 {
+			return .Err(AmountError{ kind: .Overflow; message: "amount overflows I64" })
+		}
+		acc = acc * 10 + d
+		fp += 1
+	}
+	// Pad trailing fractional places up to limits.maxScale.
+	var pad = limits.maxScale - fracLen
+	for pad > 0 {
+		if acc > maxSafeI64 / 10 {
+			return .Err(AmountError{ kind: .Overflow; message: "amount overflows I64" })
+		}
+		acc = acc * 10
+		pad -= 1
+	}
+
+	if acc == 0 {
+		if !limits.allowZero {
+			return .Err(AmountError{ kind: .ZeroNotAllowed; message: "amount must be non-zero" })
+		}
+		neg = false
+	} else if neg && !limits.allowNegative {
+		return .Err(AmountError{
+			kind: .NegativeNotAllowed
+			message: "negative amounts are not allowed"
+		})
+	}
+
+	let signedMinor = if neg { -acc } else { acc }
+	.Ok(ParsedAmount{
+		negative: neg
+		minorUnits: signedMinor
+		scale: limits.maxScale
+		normalized: FormatMinorUnits(signedMinor, limits.maxScale)
+	})
+}
+
+/// Validates a standard non-negative currency amount (`maxScale = 2`).
+pub fun ValidateCurrencyAmount(raw: String) -> ParsedAmount ! AmountError {
+	ValidateAmount(raw, AmountLimits.Currency())
+}

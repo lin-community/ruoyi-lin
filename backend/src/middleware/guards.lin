@@ -131,7 +131,7 @@ pub fun FormatTimestampNow() -> String {
 }
 
 /// Records an audited `SysOperLog` entry with CSPRNG-UUIDv7 `traceId` and redacted parameters.
-pub fun RecordOperLog(store: db.MemoryStore, idGen: sprout.UuidV7Generator, ctx: ^web.Context, principal: ?sprout.Principal, title: String, businessType: I64, methodName: String, rawParams: String, status: I64, errorMsg: String) {
+pub fun RecordOperLog(store: db.RuoyiStore, idGen: sprout.UuidV7Generator, ctx: ^web.Context, principal: ?sprout.Principal, title: String, businessType: I64, methodName: String, rawParams: String, status: I64, errorMsg: String) {
 	let traceId = match idGen.Next() {
 		.Ok(id) => id
 		.Err(_) => ""

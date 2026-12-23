@@ -1,0 +1,417 @@
+//! `RuoyiStore` extensions for Dict, Config, Notice, OperLog, LoginInfor, Online, Job, and JobLog.
+
+def RuoyiStore {
+	// ── Dict Type & Data ──────────────────────────────────────────
+
+	pub fun ListDictTypes(self, dictName: String, dictType: String, status: String, pq: PageQuery) -> PageResult[SysDictType] {
+		match self {
+			.Memory(m) => m.ListDictTypes(dictName, dictType, status, pq)
+			.Sql(s) => match s.ListDictTypes(dictName, dictType, status, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysDictType].Of([], 0)
+			}
+		}
+	}
+
+	pub fun FindDictTypeById(self, dictId: I64) -> ?SysDictType {
+		match self {
+			.Memory(m) => m.FindDictTypeById(dictId)
+			.Sql(s) => match s.FindDictTypeById(dictId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateDictType(self, input: SysDictType) -> SysDictType {
+		match self {
+			.Memory(m) => m.CreateDictType(input)
+			.Sql(s) => match s.CreateDictType(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateDictType(self, patch: SysDictType) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateDictType(patch)
+			.Sql(s) => match s.UpdateDictType(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteDictTypes(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteDictTypes(ids)
+			.Sql(s) => {
+				_ = s.DeleteDictTypes(ids)
+			}
+		}
+	}
+
+	pub fun ListDictData(self, dictType: String, dictLabel: String, status: String, pq: PageQuery) -> PageResult[SysDictData] {
+		match self {
+			.Memory(m) => m.ListDictData(dictType, dictLabel, status, pq)
+			.Sql(s) => match s.ListDictData(dictType, dictLabel, status, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysDictData].Of([], 0)
+			}
+		}
+	}
+
+	pub fun ListDictDataByType(self, dictType: String) -> List[SysDictData] {
+		match self {
+			.Memory(m) => m.ListDictDataByType(dictType)
+			.Sql(s) => match s.ListDictDataByType(dictType) {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	pub fun FindDictDataByCode(self, dictCode: I64) -> ?SysDictData {
+		match self {
+			.Memory(m) => m.FindDictDataByCode(dictCode)
+			.Sql(s) => match s.FindDictDataByCode(dictCode) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateDictData(self, input: SysDictData) -> SysDictData {
+		match self {
+			.Memory(m) => m.CreateDictData(input)
+			.Sql(s) => match s.CreateDictData(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateDictData(self, patch: SysDictData) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateDictData(patch)
+			.Sql(s) => match s.UpdateDictData(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteDictData(self, codes: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteDictData(codes)
+			.Sql(s) => {
+				_ = s.DeleteDictData(codes)
+			}
+		}
+	}
+
+	// ── Config & Notice ───────────────────────────────────────────
+
+	pub fun ListConfigs(self, configName: String, configKey: String, configType: String, pq: PageQuery) -> PageResult[SysConfig] {
+		match self {
+			.Memory(m) => m.ListConfigs(configName, configKey, configType, pq)
+			.Sql(s) => match s.ListConfigs(configName, configKey, configType, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysConfig].Of([], 0)
+			}
+		}
+	}
+
+	pub fun FindConfigById(self, configId: I64) -> ?SysConfig {
+		match self {
+			.Memory(m) => m.FindConfigById(configId)
+			.Sql(s) => match s.FindConfigById(configId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun FindConfigValueByKey(self, configKey: String) -> ?String {
+		match self {
+			.Memory(m) => m.FindConfigValueByKey(configKey)
+			.Sql(s) => match s.FindConfigValueByKey(configKey) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateConfig(self, input: SysConfig) -> SysConfig {
+		match self {
+			.Memory(m) => m.CreateConfig(input)
+			.Sql(s) => match s.CreateConfig(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateConfig(self, patch: SysConfig) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateConfig(patch)
+			.Sql(s) => match s.UpdateConfig(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteConfigs(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteConfigs(ids)
+			.Sql(s) => {
+				_ = s.DeleteConfigs(ids)
+			}
+		}
+	}
+
+	pub fun ListNotices(self, noticeTitle: String, noticeType: String, createBy: String, pq: PageQuery) -> PageResult[SysNotice] {
+		match self {
+			.Memory(m) => m.ListNotices(noticeTitle, noticeType, createBy, pq)
+			.Sql(s) => match s.ListNotices(noticeTitle, noticeType, createBy, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysNotice].Of([], 0)
+			}
+		}
+	}
+
+	pub fun FindNoticeById(self, noticeId: I64) -> ?SysNotice {
+		match self {
+			.Memory(m) => m.FindNoticeById(noticeId)
+			.Sql(s) => match s.FindNoticeById(noticeId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateNotice(self, input: SysNotice) -> SysNotice {
+		match self {
+			.Memory(m) => m.CreateNotice(input)
+			.Sql(s) => match s.CreateNotice(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateNotice(self, patch: SysNotice) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateNotice(patch)
+			.Sql(s) => match s.UpdateNotice(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteNotices(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteNotices(ids)
+			.Sql(s) => {
+				_ = s.DeleteNotices(ids)
+			}
+		}
+	}
+
+	// ── Audit Logs, Online Sessions, Jobs & Job Logs ──────────────
+
+	pub fun AddOperLog(self, input: SysOperLog) -> SysOperLog {
+		match self {
+			.Memory(m) => m.AddOperLog(input)
+			.Sql(s) => match s.AddOperLog(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun ListOperLogs(self, title: String, operName: String, pq: PageQuery) -> PageResult[SysOperLog] {
+		match self {
+			.Memory(m) => m.ListOperLogs(title, operName, pq)
+			.Sql(s) => match s.ListOperLogs(title, operName, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysOperLog].Of([], 0)
+			}
+		}
+	}
+
+	pub fun DeleteOperLogs(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteOperLogs(ids)
+			.Sql(s) => {
+				_ = s.DeleteOperLogs(ids)
+			}
+		}
+	}
+
+	pub fun CleanOperLogs(self) {
+		match self {
+			.Memory(m) => m.CleanOperLogs()
+			.Sql(s) => {
+				_ = s.CleanOperLogs()
+			}
+		}
+	}
+
+	pub fun AddLoginInfor(self, input: SysLoginInfor) -> SysLoginInfor {
+		match self {
+			.Memory(m) => m.AddLoginInfor(input)
+			.Sql(s) => match s.AddLoginInfor(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun ListLoginInfors(self, userName: String, ipaddr: String, status: String, pq: PageQuery) -> PageResult[SysLoginInfor] {
+		match self {
+			.Memory(m) => m.ListLoginInfors(userName, ipaddr, status, pq)
+			.Sql(s) => match s.ListLoginInfors(userName, ipaddr, status, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysLoginInfor].Of([], 0)
+			}
+		}
+	}
+
+	pub fun DeleteLoginInfors(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteLoginInfors(ids)
+			.Sql(s) => {
+				_ = s.DeleteLoginInfors(ids)
+			}
+		}
+	}
+
+	pub fun CleanLoginInfors(self) {
+		match self {
+			.Memory(m) => m.CleanLoginInfors()
+			.Sql(s) => {
+				_ = s.CleanLoginInfors()
+			}
+		}
+	}
+
+	pub fun PutOnlineUser(self, u: OnlineUser) {
+		match self {
+			.Memory(m) => m.PutOnlineUser(u)
+			.Sql(s) => s.PutOnlineUser(u)
+		}
+	}
+
+	pub fun RemoveOnlineUser(self, tokenId: String) -> Bool {
+		match self {
+			.Memory(m) => m.RemoveOnlineUser(tokenId)
+			.Sql(s) => s.RemoveOnlineUser(tokenId)
+		}
+	}
+
+	pub fun ListOnlineUsers(self, userName: String, ipaddr: String, pq: PageQuery) -> PageResult[OnlineUser] {
+		match self {
+			.Memory(m) => m.ListOnlineUsers(userName, ipaddr, pq)
+			.Sql(s) => s.ListOnlineUsers(userName, ipaddr, pq)
+		}
+	}
+
+	pub fun ListJobs(self, jobName: String, jobGroup: String, status: String, pq: PageQuery) -> PageResult[SysJob] {
+		match self {
+			.Memory(m) => m.ListJobs(jobName, jobGroup, status, pq)
+			.Sql(s) => match s.ListJobs(jobName, jobGroup, status, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysJob].Of([], 0)
+			}
+		}
+	}
+
+	pub fun FindJobById(self, jobId: I64) -> ?SysJob {
+		match self {
+			.Memory(m) => m.FindJobById(jobId)
+			.Sql(s) => match s.FindJobById(jobId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateJob(self, input: SysJob) -> SysJob {
+		match self {
+			.Memory(m) => m.CreateJob(input)
+			.Sql(s) => match s.CreateJob(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateJob(self, patch: SysJob) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateJob(patch)
+			.Sql(s) => match s.UpdateJob(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun UpdateJobStatus(self, jobId: I64, status: String) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateJobStatus(jobId, status)
+			.Sql(s) => match s.UpdateJobStatus(jobId, status) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteJobs(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeleteJobs(ids)
+			.Sql(s) => {
+				_ = s.DeleteJobs(ids)
+			}
+		}
+	}
+
+	pub fun AddJobLog(self, input: SysJobLog) -> SysJobLog {
+		match self {
+			.Memory(m) => m.AddJobLog(input)
+			.Sql(s) => match s.AddJobLog(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun ListJobLogs(self, jobName: String, pq: PageQuery) -> PageResult[SysJobLog] {
+		match self {
+			.Memory(m) => m.ListJobLogs(jobName, pq)
+			.Sql(s) => match s.ListJobLogs(jobName, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysJobLog].Of([], 0)
+			}
+		}
+	}
+
+	pub fun CleanJobLogs(self) {
+		match self {
+			.Memory(m) => m.CleanJobLogs()
+			.Sql(s) => {
+				_ = s.CleanJobLogs()
+			}
+		}
+	}
+
+	pub fun SnapshotSummaryJson(self) -> String {
+		match self {
+			.Memory(m) => m.SnapshotSummaryJson()
+			.Sql(s) => s.SnapshotSummaryJson()
+		}
+	}
+}

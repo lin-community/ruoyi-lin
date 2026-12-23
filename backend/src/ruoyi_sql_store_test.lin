@@ -1,0 +1,392 @@
+//! Integration tests for `SqlStore` (`lin-community/db` + `lin-community/orm`)
+//! across both MySQL and PostgreSQL dialects using deterministic `sqldb.MockDriver`.
+
+@file:When(BuildTarget.IS_TEST)
+
+import db as sqldb
+import orm
+import ruoyi_backend.db as rdb
+import sprout
+import std.testing
+
+fun MakeUserRow(userId: I64, deptId: I64, userName: String, nickName: String, status: String) -> sqldb.QueryResult {
+	let cols = [sqldb.ColumnMeta.New("user_id", "bigint"), sqldb.ColumnMeta.New("dept_id", "bigint"), sqldb.ColumnMeta.New("user_name", "varchar"), sqldb.ColumnMeta.New("nick_name", "varchar"), sqldb.ColumnMeta.New("status", "char"), sqldb.ColumnMeta.New("del_flag", "char")]
+	let vals = [sqldb.DbValue.Int(userId), sqldb.DbValue.Int(deptId), sqldb.DbValue.Text(userName), sqldb.DbValue.Text(nickName), sqldb.DbValue.Text(status), sqldb.DbValue.Text("0")]
+	sqldb.QueryResult{ columns: cols; rows: [sqldb.Row.New(cols, vals)]; rowsAffected: 0 }
+}
+
+fun MakeCountRow(total: I64) -> sqldb.QueryResult {
+	let cols = [sqldb.ColumnMeta.New("cnt", "bigint")]
+	sqldb.QueryResult{
+		columns: cols
+		rows: [sqldb.Row.New(cols, [sqldb.DbValue.Int(total)])]
+		rowsAffected: 0
+	}
+}
+
+fun MakeRoleIdRow(roleId: I64) -> sqldb.QueryResult {
+	let cols = [sqldb.ColumnMeta.New("role_id", "bigint")]
+	sqldb.QueryResult{
+		columns: cols
+		rows: [sqldb.Row.New(cols, [sqldb.DbValue.Int(roleId)])]
+		rowsAffected: 0
+	}
+}
+
+fun MakeDeptRow(deptId: I64, parentId: I64, ancestors: String, name: String) -> sqldb.QueryResult {
+	let cols = [sqldb.ColumnMeta.New("dept_id", "bigint"), sqldb.ColumnMeta.New("parent_id", "bigint"), sqldb.ColumnMeta.New("ancestors", "varchar"), sqldb.ColumnMeta.New("dept_name", "varchar"), sqldb.ColumnMeta.New("order_num", "int"), sqldb.ColumnMeta.New("status", "char"), sqldb.ColumnMeta.New("del_flag", "char")]
+	let vals = [sqldb.DbValue.Int(deptId), sqldb.DbValue.Int(parentId), sqldb.DbValue.Text(ancestors), sqldb.DbValue.Text(name), sqldb.DbValue.Int(1), sqldb.DbValue.Text("0"), sqldb.DbValue.Text("0")]
+	sqldb.QueryResult{ columns: cols; rows: [sqldb.Row.New(cols, vals)]; rowsAffected: 0 }
+}
+
+@Test
+fun TestSqlStoreTemplatesAndDualDialectPlaceholders(t: ^testing.Test) {
+	let tpls = match rdb.LoadSqlTemplates() {
+		.Ok(m) => m
+		.Err(e) => {
+			t.Assert(false, "LoadSqlTemplates failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(tpls.Has("FindUserRoleIds"), "template FindUserRoleIds loaded")
+	t.Assert(tpls.Has("InsertRoleDept"), "template InsertRoleDept loaded")
+	t.Assert(tpls.Has("CleanOperLogs"), "template CleanOperLogs loaded")
+
+	// Compile for MySQL (?) vs PostgreSQL ($1, $2)
+	let pair = rdb.PairParamMap("user_id", 42, "role_id", 7)
+	let myBuilt = match rdb.CompileNamedSql(tpls, "InsertUserRole", .Mysql, pair) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Assert(false, "mysql compile failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(myBuilt.sql.Contains("VALUES (?, ?)"), "mysql uses ? placeholders")
+	t.Equal(myBuilt.ParamCount(), 2, "mysql binds 2 params")
+
+	let pgBuilt = match rdb.CompileNamedSql(tpls, "InsertUserRole", .Postgres, pair) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Assert(false, "postgres compile failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(pgBuilt.sql.Contains("VALUES ($1, $2)"), "postgres uses $1,$2 placeholders")
+	t.Equal(pgBuilt.ParamCount(), 2, "postgres binds 2 params")
+
+	// Config validation: empty DSN / URL must fail-closed
+	match rdb.SqlStore.FromMysql("", 8, 2) {
+		.Ok(_) => t.Assert(false, "empty mysql DSN must fail")
+		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.InvalidConfig, "empty mysql DSN -> InvalidConfig")
+	}
+	match rdb.SqlStore.FromPostgres("", 8, 2) {
+		.Ok(_) => t.Assert(false, "empty postgres URL must fail")
+		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.InvalidConfig, "empty postgres URL -> InvalidConfig")
+	}
+	t.Equal(ParseStoreMode("postgres"), StoreMode.Postgres, "ParseStoreMode postgres")
+	t.Equal(ParseStoreMode("pg"), StoreMode.Postgres, "ParseStoreMode pg")
+	t.Equal(StoreMode.Postgres.ToString(), "postgres", "StoreMode.Postgres ToString")
+}
+
+@Test
+fun TestSqlStoreUserAndOrgCrudWithMockMysql(t: ^testing.Test) {
+	let mock = sqldb.MockDriver.New(.Mysql)
+	let store = match rdb.SqlStore.FromDatabase(mock.Database()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Assert(false, "SqlStore.FromDatabase failed: " + e.ToString())
+			return
+		}
+	}
+
+	// 1. ListUsers with SQLi filter value & Custom DataScope (must bind strictly as params)
+	let sqliName = "admin' OR '1'='1"
+	let scope = rdb.DataScopeContext{
+		userId: 6
+		deptId: 101
+		isAdmin: false
+		dataScope: rdb.DATA_SCOPE_CUSTOM
+		customDeptIds: [102, 105]
+		deptAndChildIds: [101, 103]
+	}
+	mock.PushResult(MakeCountRow(1))
+	mock.PushResult(MakeUserRow(4, 102, "clouduser", "Cloud Ops", "0"))
+	let page = match store.ListUsers(sqliName, "", "0", 0, scope, rdb.PageQuery{
+		pageNum: 1
+		pageSize: 10
+		orderByColumn: "user_id"
+		isAsc: "desc"
+	}) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Assert(false, "ListUsers failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(page.total, 1, "mock count returned 1")
+	t.Equal(page.rows.Len(), 1, "mock page returned 1 row")
+	t.Equal(page.rows[0].userName, "clouduser", "row mapped userName")
+
+	let sqls = mock.RecordedSqls()
+	t.Assert(sqls.Len() >= 2, "count + select recorded")
+	t.Assert(!sqls[1].Contains("OR '1'='1"), "SQLi payload must NEVER appear in SQL string")
+	t.Assert(sqls[1].Contains("`sys_user`"), "mysql backtick-quoted table")
+	t.Assert(sqls[1].Contains("IN (?, ?)"), "custom DataScope uses parameterized IN")
+
+	// Reject unallowlisted ORDER BY column
+	match store.ListUsers("", "", "", 0, scope, rdb.PageQuery{
+		pageNum: 1
+		pageSize: 10
+		orderByColumn: "password; DROP TABLE sys_user"
+		isAsc: "asc"
+	}) {
+		.Ok(_) => t.Assert(false, "SQLi orderBy must be rejected")
+		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.ValidationFailed, "SQLi orderBy -> ValidationFailed")
+	}
+
+	// 2. FindUserByName hydrates roleIds & postIds via orm SQL templates
+	mock.ClearHistory()
+	mock.PushResult(MakeUserRow(1, 103, "admin", "Lin Admin", "0"))
+	mock.PushResult(MakeRoleIdRow(1))
+	mock.PushResult(sqldb.QueryResult.Empty())
+	let found = match store.FindUserByName("admin") {
+		.Ok(.Some(u)) => u
+		.Ok(.None) => {
+			t.Assert(false, "expected admin user")
+			return
+		}
+		.Err(e) => {
+			t.Assert(false, "FindUserByName failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(found.userId, 1, "found admin id")
+	t.Equal(found.roleIds.Len(), 1, "hydrated roleIds")
+	t.Equal(found.roleIds[0], 1, "roleId == 1")
+
+	// 3. CreateUser executes INSERT + SetUserRoles transaction (BEGIN -> DELETE -> INSERT -> COMMIT)
+	mock.ClearHistory()
+	mock.PushResult(sqldb.QueryResult.Empty()) // FindUserByName -> not exists
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 101 }) // INSERT sys_user
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 0; lastInsertId: 0 }) // DELETE sys_user_role
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 0 }) // INSERT sys_user_role
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 0; lastInsertId: 0 }) // DELETE sys_user_post
+	let created = match store.CreateUser(rdb.SysUser{
+		userId: 0
+		deptId: 103
+		userName: "pg_alice"
+		nickName: "Alice"
+		password: "hash"
+		status: "0"
+		roleIds: [3]
+		postIds: []
+	}) {
+		.Ok(u) => u
+		.Err(e) => {
+			t.Assert(false, "CreateUser failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(created.userId, 101, "assigned lastInsertId")
+	let txSqls = mock.RecordedSqls()
+	var sawBegin = false
+	var sawCommit = false
+	var i: I64 = 0
+	for i < txSqls.Len() {
+		if txSqls[i] == "BEGIN" {
+			sawBegin = true
+		}
+		if txSqls[i] == "COMMIT" {
+			sawCommit = true
+		}
+		i += 1
+	}
+	t.Assert(sawBegin && sawCommit, "SetUserRoles executed inside BEGIN..COMMIT transaction")
+	t.Equal(mock.ActiveConns(), 0, "zero leaked connections")
+}
+
+@Test
+fun TestSqlStorePostgresDialectAndAllMetaMonModules(t: ^testing.Test) {
+	let mock = sqldb.MockDriver.New(.Postgres)
+	let store = match rdb.SqlStore.FromDatabase(mock.Database()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Assert(false, "Postgres SqlStore init failed: " + e.ToString())
+			return
+		}
+	}
+
+	// Verify PostgreSQL quoting & $1 placeholders across Dept, Post, Menu, Role, Dict, Config, Notice, Logs, Jobs
+	mock.PushResult(MakeDeptRow(101, 100, "0,100", "HQ Engineering"))
+	match store.CreateDept(rdb.SysDept{
+		deptId: 0
+		parentId: 101
+		ancestors: ""
+		deptName: "Platform"
+		orderNum: 3
+		leader: "Alice"
+		phone: "158"
+		email: "a@b.dev"
+		status: "0"
+	}) {
+		.Ok(d) => t.Equal(d.ancestors, "0,100,101", "dept ancestors computed from parent")
+		.Err(e) => t.Assert(false, "CreateDept failed: " + e.ToString())
+	}
+
+	// DeleteDept refuses when active child departments exist
+	mock.PushResult(MakeCountRow(2))
+	match store.DeleteDept(101) {
+		.Ok(_) => t.Assert(false, "DeleteDept with children must fail")
+		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.Conflict, "DeleteDept child guard -> Conflict")
+	}
+
+	// Post / Menu / Role / Dict / Config / Notice / OperLog / LoginInfor / Job / JobLog CRUD
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 11 })
+	match store.CreatePost(rdb.SysPost{
+		postId: 0
+		postCode: "qa"
+		postName: "QA"
+		postSort: 1
+		status: "0"
+	}) {
+		.Ok(p) => t.Equal(p.postId, 11, "CreatePost lastInsertId")
+		.Err(e) => t.Assert(false, "CreatePost failed: " + e.ToString())
+	}
+
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 21 })
+	match store.CreateMenu(rdb.SysMenu{
+		menuId: 0
+		menuName: "Audit"
+		parentId: 1
+		orderNum: 1
+		path: "audit"
+	}) {
+		.Ok(m) => t.Equal(m.menuId, 21, "CreateMenu lastInsertId")
+		.Err(e) => t.Assert(false, "CreateMenu failed: " + e.ToString())
+	}
+
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 31 })
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 0; lastInsertId: 0 })
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 0 })
+	match store.CreateRole(rdb.SysRole{
+		roleId: 0
+		roleName: "Auditor"
+		roleKey: "auditor"
+		roleSort: 5
+		dataScope: "2"
+		deptIds: [102]
+	}) {
+		.Ok(r) => t.Equal(r.roleId, 31, "CreateRole lastInsertId")
+		.Err(e) => t.Assert(false, "CreateRole failed: " + e.ToString())
+	}
+
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 41 })
+	match store.CreateDictType(rdb.SysDictType{ dictId: 0; dictName: "Env"; dictType: "sys_env" }) {
+		.Ok(dt) => t.Equal(dt.dictId, 41, "CreateDictType")
+		.Err(e) => t.Assert(false, "CreateDictType failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 42 })
+	match store.CreateDictData(rdb.SysDictData{
+		dictCode: 0
+		dictSort: 1
+		dictLabel: "Prod"
+		dictValue: "prod"
+		dictType: "sys_env"
+	}) {
+		.Ok(dd) => t.Equal(dd.dictCode, 42, "CreateDictData")
+		.Err(e) => t.Assert(false, "CreateDictData failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 51 })
+	match store.CreateConfig(rdb.SysConfig{
+		configId: 0
+		configName: "Theme"
+		configKey: "sys.theme"
+		configValue: "cyan"
+	}) {
+		.Ok(c) => t.Equal(c.configId, 51, "CreateConfig")
+		.Err(e) => t.Assert(false, "CreateConfig failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 61 })
+	match store.CreateNotice(rdb.SysNotice{ noticeId: 0; noticeTitle: "Release"; noticeType: "1" }) {
+		.Ok(n) => t.Equal(n.noticeId, 61, "CreateNotice")
+		.Err(e) => t.Assert(false, "CreateNotice failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 71 })
+	match store.AddOperLog(rdb.SysOperLog{ operId: 0; title: "Test" }) {
+		.Ok(o) => t.Equal(o.operId, 71, "AddOperLog")
+		.Err(e) => t.Assert(false, "AddOperLog failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 81 })
+	match store.AddLoginInfor(rdb.SysLoginInfor{ infoId: 0; userName: "admin" }) {
+		.Ok(l) => t.Equal(l.infoId, 81, "AddLoginInfor")
+		.Err(e) => t.Assert(false, "AddLoginInfor failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 91 })
+	match store.CreateJob(rdb.SysJob{
+		jobId: 0
+		jobName: "Beat"
+		invokeTarget: "ryHeartbeat"
+		cronExpression: "*/5 * * * *"
+	}) {
+		.Ok(j) => t.Equal(j.jobId, 91, "CreateJob")
+		.Err(e) => t.Assert(false, "CreateJob failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 1; lastInsertId: 92 })
+	match store.AddJobLog(rdb.SysJobLog{
+		jobLogId: 0
+		jobName: "Beat"
+		jobGroup: "DEFAULT"
+		invokeTarget: "ryHeartbeat"
+	}) {
+		.Ok(jl) => t.Equal(jl.jobLogId, 92, "AddJobLog")
+		.Err(e) => t.Assert(false, "AddJobLog failed: " + e.ToString())
+	}
+	mock.PushExecResult(sqldb.ExecResult{ rowsAffected: 3; lastInsertId: 0 })
+	match store.CleanOperLogs() {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "CleanOperLogs failed: " + e.ToString())
+	}
+
+	let pgSqls = mock.RecordedSqls()
+	var sawPgQuote = false
+	var sawPgParam = false
+	var i: I64 = 0
+	for i < pgSqls.Len() {
+		if pgSqls[i].Contains("\"sys_dept\"") {
+			sawPgQuote = true
+		}
+		if pgSqls[i].Contains("$1") {
+			sawPgParam = true
+		}
+		i += 1
+	}
+	t.Assert(sawPgQuote && sawPgParam, "PostgreSQL uses double-quoted identifiers and $1 placeholders")
+	t.Equal(mock.ActiveConns(), 0, "zero leaked postgres mock connections")
+
+	// End-to-end HTTP route wired through BootstrapRuoyiWithStore -> RuoyiStore.Sql!
+	mock.ClearHistory()
+	// 1) ResolveCallerScope(1) -> FindUserById(1), FindUserRoleIds(1), FindUserPostIds(1)
+	mock.PushResult(MakeUserRow(1, 103, "admin", "Lin Admin", "0"))
+	mock.PushResult(MakeRoleIdRow(1))
+	mock.PushResult(sqldb.QueryResult.Empty())
+	// 2) ListUsers -> COUNT(*), SELECT rows, FindDeptById(103), GetUserRolesAndPerms(1)
+	mock.PushResult(MakeCountRow(1))
+	mock.PushResult(MakeUserRow(1, 103, "admin", "Lin Admin", "0"))
+	mock.PushResult(MakeDeptRow(103, 101, "0,100,101", "R&D Platform"))
+	mock.PushResult(MakeUserRow(1, 103, "admin", "Lin Admin", "0"))
+	mock.PushResult(MakeRoleIdRow(1))
+	mock.PushResult(sqldb.QueryResult.Empty())
+	mock.PushResult(sqldb.QueryResult.Empty())
+	let cfg = TestCfg(t.TempDir(), false, false)
+	let rt = match BootstrapRuoyiWithStore(cfg, rdb.RuoyiStore.FromSql(store), .None) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "BootstrapRuoyiWithStore failed: " + e.ToString())
+			return
+		}
+	}
+	let client = sprout.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+	let resp = client.Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=10", "", ""))
+	t.Equal(resp.status, 200, "HTTP user list through SqlStore returns 200")
+	t.Equal(JFieldInt(ParseJsonObj(t, resp.Text()), "total"), 1, "HTTP response matches mock SQL count")
+}

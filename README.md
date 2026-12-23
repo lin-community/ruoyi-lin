@@ -41,12 +41,18 @@ A single-binary, pure-Lin enterprise RBAC administration platform **100% REST-co
 │  │    Job, Server, Cache    │  │  • Pure-Lin XLSX export & OpenAPI 3.1│  │
 │  └──────────────────────────┘  └──────────────────────────────────────┘  │
 │  ┌────────────────────────────────────────────────────────────────────┐  │
-│  │  Pluggable Storage & Cache Adapters                                │  │
-│  │  • Store: MemoryStore (default) | KvStore | MysqlStore (sql-builder)│ │
+│  │  Pluggable Storage & Cache Adapters (`db` + `orm`)                 │  │
+│  │  • Store: MemoryStore (default) | KvStore | SqlStore (mysql/pg)    │  │
 │  │  • Cache: MemoryCache (default) | RedisCache (pure-Lin redis)      │  │
 │  └────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
+
+### Shared Cross-Target Kernel (`shared-wasm/`)
+
+- Pure-Lin, zero-dependency kernel providing **GM/T 0004-2012 SM3** digest (`DigestPayloadSm3` / `VerifyPayloadSm3`) and exact fixed-point **decimal amount validation** (`ValidateAmount` / `NormalizeAmount`, zero float rounding drift).
+- Verified across native tests as well as `--target js-none` and `--target wasm32-wasi`.
+- Browser TypeScript declarations and consumer wrapper live in `frontend/src/shared/` (`shared-wasm.d.ts` + `index.ts`), matching the [`lin-community/vite-plugin-lin`](https://github.com/lin-community/vite-plugin-lin) contract with a zero-dependency TS fallback so CI builds cleanly without unpublished npm packages.
 
 ---
 
@@ -124,13 +130,26 @@ npm run dev
 
 Open `http://127.0.0.1:5173`.
 
-### 3. Production Deployment (Single Binary + `MysqlStore` + Redis)
+### 3. Local Infrastructure via Docker Compose (MySQL 8 + Redis + Optional PostgreSQL 16)
 
-1. Initialize your MySQL database with `sql/ry_mysql.sql`:
+```bash
+# Default stack: MySQL 8.0 (initialized with sql/ry_mysql.sql) + Redis 7
+docker compose up -d
+
+# Include optional PostgreSQL 16 (initialized with sql/ry_postgres.sql)
+docker compose --profile postgres up -d
+```
+
+### 4. Production Deployment (Single Binary + `db`/`orm` MySQL or PostgreSQL + Redis)
+
+1. Initialize your database schema (`sql/ry_mysql.sql` for MySQL 8, or `sql/ry_postgres.sql` for PostgreSQL 16):
    ```bash
+   # MySQL 8
    mysql -u root -p ruoyi < sql/ry_mysql.sql
+   # OR PostgreSQL 16
+   psql -U ruoyi -d ruoyi -f sql/ry_postgres.sql
    ```
-2. Build the frontend static assets (`frontend/dist/`) and compile the native backend binary:
+2. Build the frontend static assets (`frontend/dist/`, with Vite `manualChunks` splitting `element-plus` below 500 kB per chunk) and compile the native backend binary:
    ```bash
    cd frontend && npm ci && npm run build && cd ..
    cd backend && lin build . -o ../ruoyi-lin-server && cd ..
@@ -138,14 +157,19 @@ Open `http://127.0.0.1:5173`.
 3. Configure production environment variables (in `.Prod` mode, `sprout` enforces a strong `JWT_SECRET`, non-wildcard CORS, and fail-closed security settings):
    ```bash
    export RUOYI_ENV=prod
+   # MySQL mode:
    export RUOYI_STORE=mysql
    export RUOYI_MYSQL_DSN="user:password@tcp(127.0.0.1:3306)/ruoyi?tls=preferred"
+   # OR PostgreSQL mode:
+   # export RUOYI_STORE=postgres
+   # export RUOYI_POSTGRES_URL="postgres://user:password@127.0.0.1:5432/ruoyi?sslmode=require"
    export RUOYI_CACHE=redis
    export RUOYI_REDIS_ADDR="127.0.0.1:6379"
    export RUOYI_JWT_SECRET="<at-least-32-random-bytes>"
    export RUOYI_STATIC_DIR="./frontend/dist"
    ./ruoyi-lin-server
    ```
+   All 14 modules route CRUD operations through `RuoyiStore` → `SqlStore`, powered by [`lin-community/db`](https://github.com/lin-community/db) and [`lin-community/orm`](https://github.com/lin-community/orm) (`QueryWrapper`, `PageRequest`, `ParseSqlQueries` / `CompileSqlQuery` with zero raw SQL string interpolation).
    `grove.web` `StaticSpa` serves `frontend/dist/` directly with SPA history fallback, `no-cache` on `index.html`, and long-lived immutable caching on hashed assets — **no Node.js or Nginx required in production**.
 
 ---
@@ -169,6 +193,12 @@ lin check --deny-warnings .
 lin test --no-cache -v .
 lin test --no-cache --race -v .
 
+# Shared cross-target kernel (pure-Lin SM3 + decimal validation)
+cd shared-wasm
+lin fmt --check .
+lin check --deny-warnings .
+lin test --no-cache -v .
+
 # Frontend strict TypeScript check + production build
 cd frontend
 npm ci
@@ -179,7 +209,9 @@ npm run build
 
 ## Known Limitations
 
-- **Default `MemoryStore` is ephemeral**: Data resets on restart unless switched to `KvStore` or production `MysqlStore` (`sql/ry_mysql.sql`).
+- **Default `MemoryStore` is ephemeral**: Data resets on restart unless switched to `KvStore`, `RUOYI_STORE=mysql` (`sql/ry_mysql.sql`), or `RUOYI_STORE=postgres` (`sql/ry_postgres.sql`).
+- **`SqlStore` offline tests use `db.MockDriver`**: Live MySQL 8 and PostgreSQL 16 verification runs via `docker-compose.yml` rather than inside external-service-free GitHub Actions CI.
+- **Vite plugin integration**: Because `lin-community/vite-plugin-lin` is not yet published on npm, `frontend/package.json` intentionally avoids unresolvable local `file:` dependencies and ships a clean TypeScript contract wrapper in `frontend/src/shared/`.
 - **SQLite adapter is optional**: To keep 2-OS CI (`ubuntu-latest` + `windows-latest`) 100% pure-Lin with zero `sqlite3.dll` dependencies, `lin-community/sqlite` is intentionally omitted from default `backend/lin.toml`; `sql/ry_sqlite.sql` is provided for self-managed SQLite deployments.
 - **No dynamic code generation / reflection**: By design, Velocity code generation, form builder, and Quartz reflection targets are excluded. New scheduled jobs must be registered explicitly in the backend whitelist map.
 - **V1 Frontend uses Vue 3 + Vite**: The V1 console uses TypeScript/Vue 3 for full Element Plus ergonomics while compiling down to static files served by the single native Lin binary; a pure-Lin `loom` frontend (`frontend-loom/`) is planned for V2.

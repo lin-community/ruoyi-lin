@@ -22,11 +22,35 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vue-vendor': ['vue', 'vue-router', 'pinia', 'axios'],
-          'element-plus': ['element-plus', '@element-plus/icons-vue']
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          const nm = id.split('node_modules/').pop() ?? ''
+          if (nm.startsWith('@element-plus/icons-vue/')) return 'ep-icons'
+          if (
+            nm.startsWith('vue/') ||
+            nm.startsWith('@vue/') ||
+            nm.startsWith('vue-router/') ||
+            nm.startsWith('pinia/') ||
+            nm.startsWith('axios/')
+          ) {
+            return 'vue-vendor'
+          }
+          if (
+            nm.startsWith('dayjs/') ||
+            nm.startsWith('lodash-es/') ||
+            nm.startsWith('lodash-unified/') ||
+            nm.startsWith('async-validator/') ||
+            nm.startsWith('@popperjs/') ||
+            nm.startsWith('@floating-ui/') ||
+            nm.startsWith('@ctrl/')
+          ) {
+            return 'ep-utils'
+          }
+          if (nm.startsWith('element-plus/')) return 'ep-core'
+          return undefined
         }
       }
     }

@@ -1,0 +1,419 @@
+//! Row-to-entity mappers, error converters, `orm.QueryWrapper` pagination,
+//! and strictly parameterized 5-level `DataScope` helpers for `SqlStore`.
+
+import db
+import orm
+import sprout
+import sql_builder
+import std.strings
+
+/// Converts a `db.DbError` into a `sprout.AppError`.
+pub fun MapDbErr(e: db.DbError) -> sprout.AppError {
+	match e.kind {
+		.NotFound => sprout.AppError.NotFound(e.ToString())
+		.LimitExceeded => sprout.AppError.ValidationFailed(e.ToString())
+		.InvalidConfig => sprout.AppError.InvalidConfig(e.ToString())
+		_ => sprout.AppError.Internal(e.ToString())
+	}
+}
+
+/// Converts an `orm.OrmError` into a `sprout.AppError`.
+pub fun MapOrmErr(e: orm.OrmError) -> sprout.AppError {
+	match e.kind {
+		.UnsafeQuery => sprout.AppError.ValidationFailed(e.ToString())
+		.LimitExceeded => sprout.AppError.ValidationFailed(e.ToString())
+		.InvalidSqlTemplate => sprout.AppError.ValidationFailed(e.ToString())
+		.NotFound => sprout.AppError.NotFound(e.ToString())
+		.OptimisticLockConflict => sprout.AppError.Conflict(e.ToString())
+		_ => sprout.AppError.Internal(e.ToString())
+	}
+}
+
+/// Safely reads an integer column from `row`, returning `fallback` if missing or `NULL`.
+pub fun RowInt(row: db.Row, col: String, fallback: I64) -> I64 {
+	match row.GetByName(col) {
+		.Some(v) => match v {
+			.Int(n) => n
+			.Text(s) => match I64.Parse(s.Trim()) {
+				.Some(n) => n
+				.None => fallback
+			}
+			.Bool(b) => if b { 1 } else { 0 }
+			_ => fallback
+		}
+		.None => fallback
+	}
+}
+
+/// Safely reads a string column from `row`, returning `fallback` if missing or `NULL`.
+pub fun RowStr(row: db.Row, col: String, fallback: String) -> String {
+	match row.GetByName(col) {
+		.Some(v) => match v {
+			.Text(s) => s
+			.Int(n) => n.ToString()
+			.Bool(b) => if b { "true" } else { "false" }
+			_ => fallback
+		}
+		.None => fallback
+	}
+}
+
+/// Safely reads a boolean column from `row`, returning `fallback` if missing or `NULL`.
+pub fun RowBool(row: db.Row, col: String, fallback: Bool) -> Bool {
+	match row.GetByName(col) {
+		.Some(v) => match v {
+			.Bool(b) => b
+			.Int(n) => n != 0
+			.Text(s) => s == "1" || s.ToAsciiLower() == "true"
+			_ => fallback
+		}
+		.None => fallback
+	}
+}
+
+/// Normalizes RuoYi `PageQuery` into a bounded `orm.PageRequest`.
+pub fun ToOrmPageReq(pq: PageQuery) -> orm.PageRequest {
+	let pNum = if pq.pageNum < 1 { 1 } else { pq.pageNum }
+	let pSize = if pq.pageSize < 1 {
+		10
+	} else if pq.pageSize > 200 {
+		200
+	} else {
+		pq.pageSize
+	}
+	let isDesc = pq.isAsc.ToAsciiLower() == "desc"
+	if pq.orderByColumn.Trim().Len() > 0 {
+		return orm.PageRequest.New(pNum, pSize).WithOrder(pq.orderByColumn.Trim(), isDesc)
+	}
+	orm.PageRequest.New(pNum, pSize)
+}
+
+/// Applies allowlist-validated `ORDER BY` + pagination to an `orm.QueryWrapper`.
+pub fun ApplyOrderAndPage(w: orm.QueryWrapper, pq: PageQuery, defaultCol: String, defaultDesc: Bool, allowed: Slice[String]) -> orm.QueryWrapper {
+	let req = ToOrmPageReq(pq)
+	if req.orderBy.Len() > 0 { return w.OrderByPageAllowed(req, allowed) }
+	w.OrderByAllowed(defaultCol, defaultDesc, allowed).Page(req)
+}
+
+/// Applies 5-level `DataScopeContext` to an `orm.QueryWrapper` using strictly bound parameters.
+pub fun ApplyDataScopeWrapper(w: orm.QueryWrapper, scope: DataScopeContext, deptCol: String, userCol: String) -> orm.QueryWrapper {
+	if scope.isAdmin || scope.dataScope == DATA_SCOPE_ALL { return w }
+	if scope.dataScope == DATA_SCOPE_CUSTOM {
+		if scope.customDeptIds.Len() == 0 { return w.EqInt(userCol, -1) }
+		return w.InInts(deptCol, scope.customDeptIds)
+	}
+	if scope.dataScope == DATA_SCOPE_DEPT { return w.EqInt(deptCol, scope.deptId) }
+	if scope.dataScope == DATA_SCOPE_DEPT_AND_CHILD {
+		if scope.deptAndChildIds.Len() == 0 { return w.EqInt(deptCol, scope.deptId) }
+		return w.InInts(deptCol, scope.deptAndChildIds)
+	}
+	w.EqInt(userCol, scope.userId)
+}
+
+/// Converts a `db.QueryResult` into a `List[I64]` reading column `col`.
+pub fun CollectIdColumn(res: db.QueryResult, col: String) -> List[I64] {
+	let out = List[I64].WithCapacity(res.rows.Len())
+	var i: I64 = 0
+	for i < res.rows.Len() {
+		let id = RowInt(res.rows[i], col, 0)
+		if id > 0 {
+			out.Push(id)
+		}
+		i += 1
+	}
+	out
+}
+
+/// Wraps a substring search pattern for parameterized `LIKE` matching.
+pub fun LikePattern(term: String) -> String {
+	"%" + term + "%"
+}
+
+pub fun RowToDept(r: db.Row) -> SysDept {
+	SysDept{
+		deptId: RowInt(r, "dept_id", 0)
+		parentId: RowInt(r, "parent_id", 0)
+		ancestors: RowStr(r, "ancestors", "0")
+		deptName: RowStr(r, "dept_name", "")
+		orderNum: RowInt(r, "order_num", 0)
+		leader: RowStr(r, "leader", "")
+		phone: RowStr(r, "phone", "")
+		email: RowStr(r, "email", "")
+		status: RowStr(r, "status", "0")
+		delFlag: RowStr(r, "del_flag", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+	}
+}
+
+pub fun RowToUser(r: db.Row) -> SysUser {
+	SysUser{
+		userId: RowInt(r, "user_id", 0)
+		deptId: RowInt(r, "dept_id", 0)
+		userName: RowStr(r, "user_name", "")
+		nickName: RowStr(r, "nick_name", "")
+		userType: RowStr(r, "user_type", "00")
+		email: RowStr(r, "email", "")
+		phonenumber: RowStr(r, "phonenumber", "")
+		sex: RowStr(r, "sex", "0")
+		avatar: RowStr(r, "avatar", "")
+		password: RowStr(r, "password", "")
+		status: RowStr(r, "status", "0")
+		delFlag: RowStr(r, "del_flag", "0")
+		loginIp: RowStr(r, "login_ip", "")
+		loginDate: RowStr(r, "login_date", "")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+		roleIds: []
+		postIds: []
+	}
+}
+
+pub fun RowToPost(r: db.Row) -> SysPost {
+	SysPost{
+		postId: RowInt(r, "post_id", 0)
+		postCode: RowStr(r, "post_code", "")
+		postName: RowStr(r, "post_name", "")
+		postSort: RowInt(r, "post_sort", 0)
+		status: RowStr(r, "status", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToRole(r: db.Row) -> SysRole {
+	SysRole{
+		roleId: RowInt(r, "role_id", 0)
+		roleName: RowStr(r, "role_name", "")
+		roleKey: RowStr(r, "role_key", "")
+		roleSort: RowInt(r, "role_sort", 0)
+		dataScope: RowStr(r, "data_scope", "1")
+		menuCheckStrictly: RowBool(r, "menu_check_strictly", true)
+		deptCheckStrictly: RowBool(r, "dept_check_strictly", true)
+		status: RowStr(r, "status", "0")
+		delFlag: RowStr(r, "del_flag", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+		menuIds: []
+		deptIds: []
+	}
+}
+
+pub fun RowToMenu(r: db.Row) -> SysMenu {
+	SysMenu{
+		menuId: RowInt(r, "menu_id", 0)
+		menuName: RowStr(r, "menu_name", "")
+		parentId: RowInt(r, "parent_id", 0)
+		orderNum: RowInt(r, "order_num", 0)
+		path: RowStr(r, "path", "")
+		component: RowStr(r, "component", "")
+		query: RowStr(r, "query", "")
+		routeName: RowStr(r, "route_name", "")
+		isFrame: RowStr(r, "is_frame", "1")
+		isCache: RowStr(r, "is_cache", "0")
+		menuType: RowStr(r, "menu_type", "C")
+		visible: RowStr(r, "visible", "0")
+		status: RowStr(r, "status", "0")
+		perms: RowStr(r, "perms", "")
+		icon: RowStr(r, "icon", "#")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToDictType(r: db.Row) -> SysDictType {
+	SysDictType{
+		dictId: RowInt(r, "dict_id", 0)
+		dictName: RowStr(r, "dict_name", "")
+		dictType: RowStr(r, "dict_type", "")
+		status: RowStr(r, "status", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToDictData(r: db.Row) -> SysDictData {
+	SysDictData{
+		dictCode: RowInt(r, "dict_code", 0)
+		dictSort: RowInt(r, "dict_sort", 0)
+		dictLabel: RowStr(r, "dict_label", "")
+		dictValue: RowStr(r, "dict_value", "")
+		dictType: RowStr(r, "dict_type", "")
+		cssClass: RowStr(r, "css_class", "")
+		listClass: RowStr(r, "list_class", "default")
+		isDefault: RowStr(r, "is_default", "N")
+		status: RowStr(r, "status", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToConfig(r: db.Row) -> SysConfig {
+	SysConfig{
+		configId: RowInt(r, "config_id", 0)
+		configName: RowStr(r, "config_name", "")
+		configKey: RowStr(r, "config_key", "")
+		configValue: RowStr(r, "config_value", "")
+		configType: RowStr(r, "config_type", "N")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToNotice(r: db.Row) -> SysNotice {
+	SysNotice{
+		noticeId: RowInt(r, "notice_id", 0)
+		noticeTitle: RowStr(r, "notice_title", "")
+		noticeType: RowStr(r, "notice_type", "1")
+		noticeContent: RowStr(r, "notice_content", "")
+		status: RowStr(r, "status", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToOperLog(r: db.Row) -> SysOperLog {
+	SysOperLog{
+		operId: RowInt(r, "oper_id", 0)
+		traceId: RowStr(r, "trace_id", "")
+		title: RowStr(r, "title", "")
+		businessType: RowInt(r, "business_type", 0)
+		method: RowStr(r, "method", "")
+		requestMethod: RowStr(r, "request_method", "")
+		operatorType: RowInt(r, "operator_type", 1)
+		operName: RowStr(r, "oper_name", "")
+		deptName: RowStr(r, "dept_name", "")
+		operUrl: RowStr(r, "oper_url", "")
+		operIp: RowStr(r, "oper_ip", "")
+		operLocation: RowStr(r, "oper_location", "Local")
+		operParam: RowStr(r, "oper_param", "")
+		jsonResult: RowStr(r, "json_result", "")
+		status: RowInt(r, "status", 0)
+		errorMsg: RowStr(r, "error_msg", "")
+		operTime: RowStr(r, "oper_time", "")
+		costTime: RowInt(r, "cost_time", 0)
+	}
+}
+
+pub fun RowToLoginInfor(r: db.Row) -> SysLoginInfor {
+	SysLoginInfor{
+		infoId: RowInt(r, "info_id", 0)
+		traceId: RowStr(r, "trace_id", "")
+		userName: RowStr(r, "user_name", "")
+		ipaddr: RowStr(r, "ipaddr", "")
+		loginLocation: RowStr(r, "login_location", "Local")
+		browser: RowStr(r, "browser", "API")
+		os: RowStr(r, "os", "Lin")
+		status: RowStr(r, "status", "0")
+		msg: RowStr(r, "msg", "")
+		loginTime: RowStr(r, "login_time", "")
+	}
+}
+
+pub fun RowToJob(r: db.Row) -> SysJob {
+	SysJob{
+		jobId: RowInt(r, "job_id", 0)
+		jobName: RowStr(r, "job_name", "")
+		jobGroup: RowStr(r, "job_group", "DEFAULT")
+		invokeTarget: RowStr(r, "invoke_target", "")
+		cronExpression: RowStr(r, "cron_expression", "")
+		misfirePolicy: RowStr(r, "misfire_policy", "3")
+		concurrent: RowStr(r, "concurrent", "1")
+		status: RowStr(r, "status", "0")
+		createBy: RowStr(r, "create_by", "admin")
+		createTime: RowStr(r, "create_time", "")
+		remark: RowStr(r, "remark", "")
+	}
+}
+
+pub fun RowToJobLog(r: db.Row) -> SysJobLog {
+	SysJobLog{
+		jobLogId: RowInt(r, "job_log_id", 0)
+		runId: RowStr(r, "run_id", "")
+		jobName: RowStr(r, "job_name", "")
+		jobGroup: RowStr(r, "job_group", "")
+		invokeTarget: RowStr(r, "invoke_target", "")
+		jobMessage: RowStr(r, "job_message", "")
+		status: RowStr(r, "status", "0")
+		exceptionInfo: RowStr(r, "exception_info", "")
+		createTime: RowStr(r, "create_time", "")
+	}
+}
+
+/// Builds a `sql_builder.InsertBuilder` helper and executes it via `database.ExecBuilt`.
+pub fun ExecInsert(database: db.Database, table: String, cols: List[String], vals: List[sql_builder.SqlParam]) -> db.ExecResult ! sprout.AppError {
+	let ib = sql_builder.InsertBuilder.New().Into(table).Columns(cols).Values([vals])
+	let built = match ib.Build(database.Dialect().ToSqlBuilder()) {
+		.Ok(b) => b
+		.Err(e) => return .Err(sprout.AppError.Internal("sql insert build failed: " + e.ToString()))
+	}
+	match database.ExecBuilt(built) {
+		.Ok(res) => .Ok(res)
+		.Err(e) => .Err(MapDbErr(e))
+	}
+}
+
+/// Executes an `orm.QueryWrapper.BuildSelect` against `database`.
+pub fun ExecSelectWrapper(database: db.Database, w: orm.QueryWrapper) -> db.QueryResult ! sprout.AppError {
+	let built = match w.BuildSelect(database.Dialect()) {
+		.Ok(b) => b
+		.Err(e) => return .Err(MapOrmErr(e))
+	}
+	match database.QueryBuilt(built) {
+		.Ok(res) => .Ok(res)
+		.Err(e) => .Err(MapDbErr(e))
+	}
+}
+
+/// Executes an `orm.QueryWrapper.BuildCount` against `database`.
+pub fun ExecCountWrapper(database: db.Database, w: orm.QueryWrapper) -> I64 ! sprout.AppError {
+	let built = match w.BuildCount(database.Dialect()) {
+		.Ok(b) => b
+		.Err(e) => return .Err(MapOrmErr(e))
+	}
+	let res = match database.QueryBuilt(built) {
+		.Ok(r) => r
+		.Err(e) => return .Err(MapDbErr(e))
+	}
+	if res.rows.Len() == 0 { return .Ok(0) }
+	match res.rows[0].Get(0) {
+		.Some(.Int(n)) => .Ok(n)
+		.Some(.Text(s)) => match I64.Parse(s.Trim()) {
+			.Some(n) => .Ok(n)
+			.None => .Ok(0)
+		}
+		_ => .Ok(0)
+	}
+}
+
+/// Executes an `orm.QueryWrapper.BuildUpdate` against `database`.
+pub fun ExecUpdateWrapper(database: db.Database, w: orm.QueryWrapper) -> db.ExecResult ! sprout.AppError {
+	let built = match w.BuildUpdate(database.Dialect()) {
+		.Ok(b) => b
+		.Err(e) => return .Err(MapOrmErr(e))
+	}
+	match database.ExecBuilt(built) {
+		.Ok(res) => .Ok(res)
+		.Err(e) => .Err(MapDbErr(e))
+	}
+}
+
+/// Executes an `orm.QueryWrapper.BuildDelete` against `database`.
+pub fun ExecDeleteWrapper(database: db.Database, w: orm.QueryWrapper) -> db.ExecResult ! sprout.AppError {
+	let built = match w.BuildDelete(database.Dialect()) {
+		.Ok(b) => b
+		.Err(e) => return .Err(MapOrmErr(e))
+	}
+	match database.ExecBuilt(built) {
+		.Ok(res) => .Ok(res)
+		.Err(e) => .Err(MapDbErr(e))
+	}
+}

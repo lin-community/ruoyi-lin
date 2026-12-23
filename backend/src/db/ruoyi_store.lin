@@ -1,0 +1,398 @@
+//! Unified `RuoyiStore` repository dispatching across `MemoryStore` (default CI zero-dep)
+//! and `SqlStore` (`lin-community/db` + `lin-community/orm` for MySQL and PostgreSQL).
+
+import sprout
+
+/// Unified storage facade injected into all 14 RuoYi-Lin modules, `AuthService`, and `JobRegistry`.
+pub enum RuoyiStore {
+	Memory(MemoryStore)
+	Sql(SqlStore)
+}
+
+def RuoyiStore {
+	/// Wraps a `MemoryStore`.
+	pub fun FromMemory(m: MemoryStore) -> RuoyiStore {
+		.Memory(m)
+	}
+
+	/// Wraps a `SqlStore`.
+	pub fun FromSql(s: SqlStore) -> RuoyiStore {
+		.Sql(s)
+	}
+
+	/// Returns the active backend label (`"memory"`, `"mysql"`, `"postgres"`, etc.).
+	pub fun DialectName(self) -> String {
+		match self {
+			.Memory(_) => "memory"
+			.Sql(s) => s.dialect.Name()
+		}
+	}
+
+	// ── DataScope & Users ─────────────────────────────────────────
+
+	pub fun ResolveDataScope(self, userId: I64) -> DataScopeContext {
+		match self {
+			.Memory(m) => m.ResolveDataScope(userId)
+			.Sql(s) => match s.ResolveDataScope(userId) {
+				.Ok(v) => v
+				.Err(_) => DataScopeContext{
+					userId: userId
+					deptId: 0
+					isAdmin: false
+					dataScope: DATA_SCOPE_SELF
+					customDeptIds: []
+					deptAndChildIds: []
+				}
+			}
+		}
+	}
+
+	pub fun FindUserByName(self, userName: String) -> ?SysUser {
+		match self {
+			.Memory(m) => m.FindUserByName(userName)
+			.Sql(s) => match s.FindUserByName(userName) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun FindUserById(self, userId: I64) -> ?SysUser {
+		match self {
+			.Memory(m) => m.FindUserById(userId)
+			.Sql(s) => match s.FindUserById(userId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun UpdateUserPassword(self, userId: I64, newHash: String) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateUserPassword(userId, newHash)
+			.Sql(s) => match s.UpdateUserPassword(userId, newHash) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun UpdateUserLoginMeta(self, userId: I64, ip: String, ts: String) {
+		match self {
+			.Memory(m) => m.UpdateUserLoginMeta(userId, ip, ts)
+			.Sql(s) => {
+				_ = s.UpdateUserLoginMeta(userId, ip, ts)
+			}
+		}
+	}
+
+	pub fun ListUsers(self, userName: String, phonenumber: String, status: String, deptId: I64, scope: DataScopeContext, pq: PageQuery) -> PageResult[SysUser] {
+		match self {
+			.Memory(m) => m.ListUsers(userName, phonenumber, status, deptId, scope, pq)
+			.Sql(s) => match s.ListUsers(userName, phonenumber, status, deptId, scope, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysUser].Of([], 0)
+			}
+		}
+	}
+
+	pub fun CreateUser(self, input: SysUser) -> SysUser ! sprout.AppError {
+		match self {
+			.Memory(m) => m.CreateUser(input)
+			.Sql(s) => s.CreateUser(input)
+		}
+	}
+
+	pub fun UpdateUser(self, patch: SysUser) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateUser(patch)
+			.Sql(s) => match s.UpdateUser(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! sprout.AppError {
+		match self {
+			.Memory(m) => m.UpdateUserStatus(userId, status)
+			.Sql(s) => s.UpdateUserStatus(userId, status)
+		}
+	}
+
+	pub fun SetUserRoles(self, userId: I64, roleIds: List[I64]) -> Bool {
+		match self {
+			.Memory(m) => m.SetUserRoles(userId, roleIds)
+			.Sql(s) => match s.SetUserRoles(userId, roleIds) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		match self {
+			.Memory(m) => m.DeleteUsers(ids)
+			.Sql(s) => s.DeleteUsers(ids)
+		}
+	}
+
+	pub fun GetUserRolesAndPerms(self, userId: I64) -> struct(List[SysRole], List[String]) {
+		match self {
+			.Memory(m) => m.GetUserRolesAndPerms(userId)
+			.Sql(s) => match s.GetUserRolesAndPerms(userId) {
+				.Ok(v) => v
+				.Err(_) => .([], [])
+			}
+		}
+	}
+
+	pub fun GetMenusForUser(self, userId: I64) -> List[SysMenu] {
+		match self {
+			.Memory(m) => m.GetMenusForUser(userId)
+			.Sql(s) => match s.GetMenusForUser(userId) {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	// ── Depts, Posts, Menus, Roles ────────────────────────────────
+
+	pub fun ListDepts(self, deptName: String, status: String, scope: DataScopeContext) -> List[SysDept] {
+		match self {
+			.Memory(m) => m.ListDepts(deptName, status, scope)
+			.Sql(s) => match s.ListDepts(deptName, status, scope) {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	pub fun ListDeptsExclude(self, excludeId: I64) -> List[SysDept] {
+		match self {
+			.Memory(m) => m.ListDeptsExclude(excludeId)
+			.Sql(s) => match s.ListDeptsExclude(excludeId) {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	pub fun FindDeptById(self, deptId: I64) -> ?SysDept {
+		match self {
+			.Memory(m) => m.FindDeptById(deptId)
+			.Sql(s) => match s.FindDeptById(deptId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateDept(self, input: SysDept) -> SysDept {
+		match self {
+			.Memory(m) => m.CreateDept(input)
+			.Sql(s) => match s.CreateDept(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateDept(self, patch: SysDept) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateDept(patch)
+			.Sql(s) => match s.UpdateDept(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteDept(self, deptId: I64) -> Unit ! sprout.AppError {
+		match self {
+			.Memory(m) => m.DeleteDept(deptId)
+			.Sql(s) => s.DeleteDept(deptId)
+		}
+	}
+
+	pub fun ListPosts(self, postCode: String, postName: String, status: String, pq: PageQuery) -> PageResult[SysPost] {
+		match self {
+			.Memory(m) => m.ListPosts(postCode, postName, status, pq)
+			.Sql(s) => match s.ListPosts(postCode, postName, status, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysPost].Of([], 0)
+			}
+		}
+	}
+
+	pub fun AllPosts(self) -> List[SysPost] {
+		match self {
+			.Memory(m) => m.AllPosts()
+			.Sql(s) => match s.AllPosts() {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	pub fun FindPostById(self, postId: I64) -> ?SysPost {
+		match self {
+			.Memory(m) => m.FindPostById(postId)
+			.Sql(s) => match s.FindPostById(postId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreatePost(self, input: SysPost) -> SysPost {
+		match self {
+			.Memory(m) => m.CreatePost(input)
+			.Sql(s) => match s.CreatePost(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdatePost(self, patch: SysPost) -> Bool {
+		match self {
+			.Memory(m) => m.UpdatePost(patch)
+			.Sql(s) => match s.UpdatePost(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeletePosts(self, ids: List[I64]) {
+		match self {
+			.Memory(m) => m.DeletePosts(ids)
+			.Sql(s) => {
+				_ = s.DeletePosts(ids)
+			}
+		}
+	}
+
+	pub fun ListMenus(self, menuName: String, status: String) -> List[SysMenu] {
+		match self {
+			.Memory(m) => m.ListMenus(menuName, status)
+			.Sql(s) => match s.ListMenus(menuName, status) {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	pub fun FindMenuById(self, menuId: I64) -> ?SysMenu {
+		match self {
+			.Memory(m) => m.FindMenuById(menuId)
+			.Sql(s) => match s.FindMenuById(menuId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateMenu(self, input: SysMenu) -> SysMenu {
+		match self {
+			.Memory(m) => m.CreateMenu(input)
+			.Sql(s) => match s.CreateMenu(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateMenu(self, patch: SysMenu) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateMenu(patch)
+			.Sql(s) => match s.UpdateMenu(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun DeleteMenu(self, menuId: I64) -> Unit ! sprout.AppError {
+		match self {
+			.Memory(m) => m.DeleteMenu(menuId)
+			.Sql(s) => s.DeleteMenu(menuId)
+		}
+	}
+
+	pub fun ListRoles(self, roleName: String, roleKey: String, status: String, pq: PageQuery) -> PageResult[SysRole] {
+		match self {
+			.Memory(m) => m.ListRoles(roleName, roleKey, status, pq)
+			.Sql(s) => match s.ListRoles(roleName, roleKey, status, pq) {
+				.Ok(v) => v
+				.Err(_) => PageResult[SysRole].Of([], 0)
+			}
+		}
+	}
+
+	pub fun AllRoles(self) -> List[SysRole] {
+		match self {
+			.Memory(m) => m.AllRoles()
+			.Sql(s) => match s.AllRoles() {
+				.Ok(v) => v
+				.Err(_) => []
+			}
+		}
+	}
+
+	pub fun FindRoleById(self, roleId: I64) -> ?SysRole {
+		match self {
+			.Memory(m) => m.FindRoleById(roleId)
+			.Sql(s) => match s.FindRoleById(roleId) {
+				.Ok(v) => v
+				.Err(_) => .None
+			}
+		}
+	}
+
+	pub fun CreateRole(self, input: SysRole) -> SysRole {
+		match self {
+			.Memory(m) => m.CreateRole(input)
+			.Sql(s) => match s.CreateRole(input) {
+				.Ok(v) => v
+				.Err(_) => input
+			}
+		}
+	}
+
+	pub fun UpdateRole(self, patch: SysRole) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateRole(patch)
+			.Sql(s) => match s.UpdateRole(patch) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun UpdateRoleDataScope(self, roleId: I64, dataScope: String, deptIds: List[I64]) -> Bool {
+		match self {
+			.Memory(m) => m.UpdateRoleDataScope(roleId, dataScope, deptIds)
+			.Sql(s) => match s.UpdateRoleDataScope(roleId, dataScope, deptIds) {
+				.Ok(v) => v
+				.Err(_) => false
+			}
+		}
+	}
+
+	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! sprout.AppError {
+		match self {
+			.Memory(m) => m.UpdateRoleStatus(roleId, status)
+			.Sql(s) => s.UpdateRoleStatus(roleId, status)
+		}
+	}
+
+	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		match self {
+			.Memory(m) => m.DeleteRoles(ids)
+			.Sql(s) => s.DeleteRoles(ids)
+		}
+	}
+}

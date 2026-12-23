@@ -1,0 +1,42 @@
+//! Facade helpers shared between native RuoYi-Lin backend and browser JS/WASM consumers.
+//!
+//! Designed for compilation via `lin-community/vite-plugin-lin` (`js-none` / `wasm32-wasi`).
+
+import std.strings
+
+/// Computes the lowercase 64-char GM/T 0004-2012 SM3 digest of a UTF-8 payload.
+pub fun DigestPayloadSm3(payload: String) -> String {
+	Sm3HexString(payload)
+}
+
+/// Verifies a payload's SM3 digest against `expectedHex` using constant-time comparison.
+pub fun VerifyPayloadSm3(payload: String, expectedHex: String) -> Bool {
+	let actual = Sm3HexString(payload)
+	ConstantTimeEqualStr(actual, expectedHex.ToAsciiLower())
+}
+
+/// Returns `true` when `raw` is a valid fixed-point decimal amount within `maxScale`.
+pub fun IsValidAmount(raw: String, maxScale: I64, allowNegative: Bool) -> Bool {
+	let limits = AmountLimits{
+		maxIntDigits: 15
+		maxScale: maxScale
+		allowNegative: allowNegative
+		allowZero: true
+	}
+	match ValidateAmount(raw, limits) {
+		.Ok(_) => true
+		.Err(_) => false
+	}
+}
+
+/// Normalizes `raw` to exactly `maxScale` fractional digits (e.g. `"12.5", 2 -> "12.50"`).
+pub fun NormalizeAmount(raw: String, maxScale: I64) -> String ! AmountError {
+	let limits = AmountLimits{
+		maxIntDigits: 15
+		maxScale: maxScale
+		allowNegative: false
+		allowZero: true
+	}
+	let parsed = try ValidateAmount(raw, limits)
+	.Ok(parsed.normalized)
+}

@@ -1,0 +1,10 @@
+[package]
+name = "shared_wasm"
+version = "0.1.0"
+lin = ">=0.20.0"
+entry = "src"
+description = "Pure-Lin cross-target shared kernel (GM/T 0004-2012 SM3 digest and exact decimal amount validation) for native backend, WASM, and JS targets."
+description_zh = "纯 Lin 跨目标共享内核（国密 SM3 摘要与精确十进制金额校验），同一份源码可运行于原生后端、WASM 与浏览器 JS 目标。"
+license = "Apache-2.0"
+
+[dependencies]

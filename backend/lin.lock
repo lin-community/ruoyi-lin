@@ -65,6 +65,15 @@ version = "0.1.8"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
+name = "db"
+git = "https://github.com/lin-community/db.git"
+requested = "version:>=0.1.0"
+rev = "6a18a38a9667fd008a991ea017dd31b1f6226834"
+pkg = "lin-community/db"
+version = "0.1.0"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
 name = "dotenv"
 git = "https://github.com/lin-community/dotenv.git"
 requested = "version:>=0.1.3"
@@ -173,12 +182,30 @@ version = "0.1.0"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
+name = "orm"
+git = "https://github.com/lin-community/orm.git"
+requested = "version:>=0.1.0"
+rev = "a871a11c63747cd03263999cfdc5c88782767e68"
+pkg = "lin-community/orm"
+version = "0.1.0"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
 name = "png"
 git = "https://github.com/lin-community/png.git"
 requested = "version:>=0.1.1"
 rev = "95219eb8515c3eb441a55fd5cada7cca20ac9085"
 pkg = "lin-community/png"
 version = "0.1.1"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "postgres"
+git = "https://github.com/lin-community/postgres.git"
+requested = "version:>=0.1.6"
+rev = "896899f1574f55a236fccec1ed5975a916feb98e"
+pkg = "lin-community/postgres"
+version = "0.1.6"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]

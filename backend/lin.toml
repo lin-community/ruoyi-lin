@@ -13,6 +13,8 @@ license = "Apache-2.0"
 "lin-community/xlsx" = ">=0.1.0"
 "lin-community/kv" = ">=0.1.0"
 "lin-community/mysql" = ">=0.1.6"
+"lin-community/db" = ">=0.1.0"
+"lin-community/orm" = ">=0.1.0"
 sql_builder = { pkg = "lin-community/sql-builder", version = ">=0.1.0" }
 "lin-community/redis" = ">=0.2.2"
 "lin-community/jwt" = ">=0.2.0"

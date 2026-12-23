@@ -1,6 +1,6 @@
 //! RuoYi-Lin Pure-Lin Enterprise RBAC Backend entrypoint.
 //!
-//! Wires `RuoyiConfig` -> Store (`MemoryStore` / `KvStore` / `MysqlStore`) & Cache
+//! Wires `RuoyiConfig` -> Store (`MemoryStore` / `KvStore` / `SqlStore` for MySQL & PostgreSQL) & Cache
 //! (`cache.Cache` / `redis.Pool`) -> `SproutApp.Build()` (Fail-Closed!) -> 14 RuoYi modules
 //! + explicit `cron` whitelist -> `MountStaticSpa("/", cfg.staticDir, "index.html")` ->
 //! graceful LIFO shutdown (`cron` -> `web` -> `log`).
@@ -20,18 +20,11 @@ pub struct RuoyiRuntime {
 	pub app: sprout.SproutApp
 }
 
-/// Initializes all backend subsystems and builds the fail-closed `SproutApp`.
-pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! sprout.AppError {
+/// Initializes all backend subsystems and builds the fail-closed `SproutApp` using an explicit `RuoyiStore`.
+pub fun BootstrapRuoyiWithStore(cfg: RuoyiConfig, store: db.RuoyiStore, kvAdapter: ?db.KvStore) -> RuoyiRuntime ! sprout.AppError {
 	let logger = match log.Logger.New(log.LogOptions.Default()) {
 		.Ok(l) => l
 		.Err(e) => return .Err(sprout.AppError.Internal("logger init failed: " + e.ToString()))
-	}
-
-	let memStore = db.MemoryStore.NewSeeded(cfg.argon2MemoryKiB, cfg.argon2Iterations, cfg.bcryptCost)
-	var kvAdapter: ?db.KvStore = .None
-	if cfg.storeMode == .Kv {
-		let kvs = try db.KvStore.Open(cfg.kvPath, memStore)
-		kvAdapter = .Some(kvs)
 	}
 
 	let cacheSvc = match cfg.cacheMode {
@@ -39,11 +32,11 @@ pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! sprout.AppError {
 		.Redis => try security.CacheService.NewRedis(cfg.redisAddr, cfg.redisPassword)
 	}
 
-	let authSvc = try security.AuthService.New(cfg.jwtSecret, cfg.jwtTtlSec, cfg.maxLoginFailures, cfg.lockDurationMs, cacheSvc, memStore)
+	let authSvc = try security.AuthService.New(cfg.jwtSecret, cfg.jwtTtlSec, cfg.maxLoginFailures, cfg.lockDurationMs, cacheSvc, store)
 
-	let jobReg = jobs.JobRegistry.New(memStore, cacheSvc)
+	let jobReg = jobs.JobRegistry.New(store, cacheSvc)
 	let st = box modules.AppState{
-		store: memStore
+		store: store
 		kvStore: kvAdapter
 		cacheSvc: cacheSvc
 		authSvc: authSvc
@@ -63,6 +56,32 @@ pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! sprout.AppError {
 
 	let app = try modules.BuildRuoyiApp(st, cfg.ToBootSecurityOptions(), cfg.staticDir)
 	.Ok(RuoyiRuntime{ state: st; app: app })
+}
+
+/// Initializes all backend subsystems and builds the fail-closed `SproutApp`.
+pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! sprout.AppError {
+	var kvAdapter: ?db.KvStore = .None
+	let store = match cfg.storeMode {
+		.Memory => {
+			let memStore = db.MemoryStore.NewSeeded(cfg.argon2MemoryKiB, cfg.argon2Iterations, cfg.bcryptCost)
+			db.RuoyiStore.FromMemory(memStore)
+		}
+		.Kv => {
+			let memStore = db.MemoryStore.NewSeeded(cfg.argon2MemoryKiB, cfg.argon2Iterations, cfg.bcryptCost)
+			let kvs = try db.KvStore.Open(cfg.kvPath, memStore)
+			kvAdapter = .Some(kvs)
+			db.RuoyiStore.FromMemory(memStore)
+		}
+		.Mysql => {
+			let sqlStore = try db.SqlStore.FromMysql(cfg.mysqlDsn, cfg.dbMaxOpen, cfg.dbMaxIdle)
+			db.RuoyiStore.FromSql(sqlStore)
+		}
+		.Postgres => {
+			let sqlStore = try db.SqlStore.FromPostgres(cfg.postgresUrl, cfg.dbMaxOpen, cfg.dbMaxIdle)
+			db.RuoyiStore.FromSql(sqlStore)
+		}
+	}
+	BootstrapRuoyiWithStore(cfg, store, kvAdapter)
 }
 
 pub fun Main() {

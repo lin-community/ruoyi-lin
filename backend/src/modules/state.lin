@@ -14,7 +14,7 @@ import xlsx
 
 /// Shared runtime dependencies injected into all 14 RuoYi modules.
 pub struct AppState {
-	pub store: db.MemoryStore
+	pub store: db.RuoyiStore
 	pub kvStore: ?db.KvStore
 	pub cacheSvc: security.CacheService
 	pub authSvc: security.AuthService

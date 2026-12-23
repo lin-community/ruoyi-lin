@@ -41,12 +41,18 @@
 │  │    缓存监控               │  │  • 纯 Lin XLSX 导出 & OpenAPI 3.1    │  │
 │  └──────────────────────────┘  └──────────────────────────────────────┘  │
 │  ┌────────────────────────────────────────────────────────────────────┐  │
-│  │  可插拔存储与缓存适配层                                             │  │
-│  │  • 存储：MemoryStore（默认开箱）| KvStore | MysqlStore（sql-builder）│ │
+│  │  可插拔存储与缓存适配层（`db` + `orm`）                             │  │
+│  │  • 存储：MemoryStore（默认开箱）| KvStore | SqlStore (mysql/pg)    │  │
 │  │  • 缓存：MemoryCache（默认开箱）| RedisCache（纯 Lin redis）        │  │
 │  └────────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
+
+### 跨目标共享内核（`shared-wasm/`）
+
+- 零依赖纯 Lin 共享内核，提供 **GM/T 0004-2012 国密 SM3** 摘要（`DigestPayloadSm3` / `VerifyPayloadSm3`）与零浮点漂移的**精确十进制金额校验**（`ValidateAmount` / `NormalizeAmount`）。
+- 支持原生测试以及 `--target js-none` / `--target wasm32-wasi` 编译目标。
+- 前端消费端类型声明与包装层位于 `frontend/src/shared/`（`shared-wasm.d.ts` + `index.ts`），严格对齐 [`lin-community/vite-plugin-lin`](https://github.com/lin-community/vite-plugin-lin) 契约，并内置纯 TS 回退实现以保证 Node CI 零未发布依赖构建通过。
 
 ---
 
@@ -124,13 +130,26 @@ npm run dev
 
 浏览器访问 `http://127.0.0.1:5173`。
 
-### 3. 生产单二进制部署（`MysqlStore` + Redis）
+### 3. Docker Compose 一键拉起依赖（MySQL 8 + Redis + 可选 PostgreSQL 16）
 
-1. 导入生产 MySQL 表结构：
+```bash
+# 默认栈：MySQL 8.0（自动挂载 sql/ry_mysql.sql 初始化）+ Redis 7
+docker compose up -d
+
+# 如需同时启动 PostgreSQL 16（自动挂载 sql/ry_postgres.sql 初始化）
+docker compose --profile postgres up -d
+```
+
+### 4. 生产单二进制部署（`db`/`orm` MySQL 或 PostgreSQL + Redis）
+
+1. 导入生产数据库表结构（MySQL 8 使用 `sql/ry_mysql.sql`，PostgreSQL 16 使用 `sql/ry_postgres.sql`）：
    ```bash
+   # MySQL 8
    mysql -u root -p ruoyi < sql/ry_mysql.sql
+   # 或 PostgreSQL 16
+   psql -U ruoyi -d ruoyi -f sql/ry_postgres.sql
    ```
-2. 构建前端静态包并编译后端原生二进制：
+2. 构建前端静态包（`frontend/dist/`，已通过 Vite `manualChunks` 拆分 `element-plus`，全部 chunk 均低于 500 kB）并编译后端原生二进制：
    ```bash
    cd frontend && npm ci && npm run build && cd ..
    cd backend && lin build . -o ../ruoyi-lin-server && cd ..
@@ -138,14 +157,19 @@ npm run dev
 3. 配置生产环境变量启动（`.Prod` 模式下 `sprout` 强制校验强 `JWT_SECRET`、禁止通配 CORS 等安全红线）：
    ```bash
    export RUOYI_ENV=prod
+   # MySQL 模式：
    export RUOYI_STORE=mysql
    export RUOYI_MYSQL_DSN="user:password@tcp(127.0.0.1:3306)/ruoyi?tls=preferred"
+   # 或 PostgreSQL 模式：
+   # export RUOYI_STORE=postgres
+   # export RUOYI_POSTGRES_URL="postgres://user:password@127.0.0.1:5432/ruoyi?sslmode=require"
    export RUOYI_CACHE=redis
    export RUOYI_REDIS_ADDR="127.0.0.1:6379"
    export RUOYI_JWT_SECRET="<至少32字节高熵随机密钥>"
    export RUOYI_STATIC_DIR="./frontend/dist"
    ./ruoyi-lin-server
    ```
+   全部 14 个模块统一经由 `RuoyiStore` → `SqlStore` 执行 CRUD，底层复用 [`lin-community/db`](https://github.com/lin-community/db) 与 [`lin-community/orm`](https://github.com/lin-community/orm)（`QueryWrapper`、`PageRequest`、`ParseSqlQueries` / `CompileSqlQuery`，零原始 SQL 字符串拼接）。
    `grove.web` `StaticSpa` 直接托管 `frontend/dist/`（内置 SPA History 回退、`index.html` 输出 `no-cache`、带 hash 静态资源长缓存），**生产环境零 Node、零 Nginx**。
 
 ---
@@ -169,6 +193,12 @@ lin check --deny-warnings .
 lin test --no-cache -v .
 lin test --no-cache --race -v .
 
+# 跨目标共享内核（纯 Lin SM3 + 十进制金额校验）
+cd shared-wasm
+lin fmt --check .
+lin check --deny-warnings .
+lin test --no-cache -v .
+
 # 前端严格 TypeScript 检查与生产打包
 cd frontend
 npm ci
@@ -179,7 +209,9 @@ npm run build
 
 ## 已知限制（Known Limitations）
 
-- **默认 `MemoryStore` 为内存态**：进程重启后数据重置；需持久化请切换 `KvStore` 或生产 `MysqlStore`（配合 `sql/ry_mysql.sql`）。
+- **默认 `MemoryStore` 为内存态**：进程重启后数据重置；需持久化请切换 `KvStore`、`RUOYI_STORE=mysql`（`sql/ry_mysql.sql`）或 `RUOYI_STORE=postgres`（`sql/ry_postgres.sql`）。
+- **`SqlStore` 离线测试使用 `db.MockDriver`**：真实 MySQL 8 与 PostgreSQL 16 联调可通过仓库根目录 `docker-compose.yml` 一键拉起，GitHub Actions CI 保持零外部数据库依赖。
+- **`vite-plugin-lin` 接入方式**：因 `lin-community/vite-plugin-lin` 尚未发布至 npm，`frontend/package.json` 不写入本地 `file:` 依赖以防破坏远端 CI，仅在 `frontend/src/shared/` 中提供类型契约与回退包装。
 - **SQLite 为可选适配器**：为确保 GitHub Actions 双平台 CI（`ubuntu-latest` + `windows-latest`）保持 100% 纯 Lin 且无 `sqlite3.dll` 依赖，默认 `backend/lin.toml` 不引入 FFI 包 `lin-community/sqlite`；如需本地 SQLite 部署可参考 `sql/ry_sqlite.sql`。
 - **不包含动态代码生成与反射调度**：出于安全边界考虑，Velocity 代码生成、在线表单拖拽与 Quartz 反射调用均不纳入；新增定时任务需在后端白名单表中显式注册。
 - **V1 前端采用 Vue 3 + Vite**：V1 务实采用 TypeScript/Vue 3 + Element Plus 提供完整后台体验并编译为静态包由单二进制托管；纯 Lin `loom` 前端（`frontend-loom/`）留待 V2 独立演进。

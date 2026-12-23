@@ -1,0 +1,435 @@
+//! Unified production `SqlStore` backed by `lin-community/db` + `lin-community/orm`.
+//!
+//! Supports both MySQL (`db.Database.OpenMysql`) and PostgreSQL (`db.Database.OpenPostgres`),
+//! plus deterministic offline testing via `db.MockDriver.Database()`.
+//! All queries use `orm.QueryWrapper`, `orm.PageRequest`, or compiled `orm.ParseSqlQueries`
+//! templates — ZERO raw SQL string interpolation.
+
+import db
+import orm
+import sprout
+import sql_builder
+import std.strings
+
+/// Whitelisted sortable columns across RuoYi tables.
+pub const DEPT_ORDER_COLS: Slice[String] = ["dept_id", "parent_id", "order_num", "dept_name", "status", "create_time"]
+pub const POST_ORDER_COLS: Slice[String] = ["post_id", "post_code", "post_name", "post_sort", "status", "create_time"]
+pub const MENU_ORDER_COLS: Slice[String] = ["menu_id", "parent_id", "order_num", "menu_name", "status", "create_time"]
+pub const DICT_TYPE_ORDER_COLS: Slice[String] = ["dict_id", "dict_name", "dict_type", "status", "create_time"]
+pub const DICT_DATA_ORDER_COLS: Slice[String] = ["dict_code", "dict_sort", "dict_label", "dict_value", "dict_type", "status", "create_time"]
+pub const CONFIG_ORDER_COLS: Slice[String] = ["config_id", "config_name", "config_key", "config_type", "create_time"]
+pub const NOTICE_ORDER_COLS: Slice[String] = ["notice_id", "notice_title", "notice_type", "status", "create_time"]
+pub const OPER_LOG_ORDER_COLS: Slice[String] = ["oper_id", "title", "oper_name", "status", "oper_time", "cost_time"]
+pub const LOGIN_INFOR_ORDER_COLS: Slice[String] = ["info_id", "user_name", "ipaddr", "status", "login_time"]
+pub const JOB_ORDER_COLS: Slice[String] = ["job_id", "job_name", "job_group", "status", "create_time"]
+pub const JOB_LOG_ORDER_COLS: Slice[String] = ["job_log_id", "job_name", "job_group", "status", "create_time"]
+
+struct SqlOnlineState {
+	sessions: List[OnlineUser]
+}
+
+/// Dialect-agnostic SQL repository covering all 14 RuoYi modules via `db` + `orm`.
+pub struct SqlStore {
+	pub database: db.Database
+	pub dialect: db.DbDialect
+	pub templates: Map[String, orm.ParsedSqlQuery]
+	onlineState: ^SqlOnlineState
+	onlineLock: Channel[Bool]
+}
+
+def SqlStore {
+	/// Wraps any `db.Database` handle (MySQL, PostgreSQL, or `db.MockDriver`).
+	pub fun FromDatabase(database: db.Database) -> SqlStore ! sprout.AppError {
+		let tpls = try LoadSqlTemplates()
+		let lock = Channel[Bool].New(1)
+		_ = lock.TrySend(true)
+		.Ok(SqlStore{
+			database: database
+			dialect: database.Dialect()
+			templates: tpls
+			onlineState: box SqlOnlineState{ sessions: [] }
+			onlineLock: lock
+		})
+	}
+
+	/// Opens a production MySQL-backed `SqlStore` via `db.Database.OpenMysql`.
+	pub fun FromMysql(dsn: String, maxOpen: I64, maxIdle: I64) -> SqlStore ! sprout.AppError {
+		if dsn.Trim().Len() == 0 {
+			return .Err(sprout.AppError.InvalidConfig("RUOYI_MYSQL_DSN must not be empty when RUOYI_STORE=mysql"))
+		}
+		let database = match db.Database.OpenMysql(dsn, maxOpen, maxIdle) {
+			.Ok(d) => d
+			.Err(e) => return .Err(MapDbErr(e))
+		}
+		SqlStore.FromDatabase(database)
+	}
+
+	/// Opens a production PostgreSQL-backed `SqlStore` via `db.Database.OpenPostgres`.
+	pub fun FromPostgres(url: String, maxConns: I64, maxIdle: I64) -> SqlStore ! sprout.AppError {
+		if url.Trim().Len() == 0 {
+			return .Err(sprout.AppError.InvalidConfig("RUOYI_POSTGRES_URL must not be empty when RUOYI_STORE=postgres"))
+		}
+		let database = match db.Database.OpenPostgres(url, maxConns, maxIdle) {
+			.Ok(d) => d
+			.Err(e) => return .Err(MapDbErr(e))
+		}
+		SqlStore.FromDatabase(database)
+	}
+
+	/// Hydrates `roleIds` and `postIds` for a loaded `SysUser` via compiled SQL templates.
+	fun HydrateUserRelations(self, u: SysUser) -> SysUser ! sprout.AppError {
+		var out = u
+		let rRes = try QueryNamed(self.database, self.templates, "FindUserRoleIds", IdParamMap("user_id", u.userId))
+		out.roleIds = CollectIdColumn(rRes, "role_id")
+		let pRes = try QueryNamed(self.database, self.templates, "FindUserPostIds", IdParamMap("user_id", u.userId))
+		out.postIds = CollectIdColumn(pRes, "post_id")
+		.Ok(out)
+	}
+
+	/// Collects `rootDeptId` and all active descendant department IDs from `sys_dept`.
+	pub fun CollectDeptSubtreeIds(self, rootDeptId: I64) -> List[I64] ! sprout.AppError {
+		let out: List[I64] = []
+		if rootDeptId <= 0 { return .Ok(out) }
+		let w = orm.QueryWrapper.New("sys_dept").Select(["dept_id", "ancestors"]).EqText("del_flag", "0")
+		let res = try ExecSelectWrapper(self.database, w)
+		let needle = "," + rootDeptId.ToString() + ","
+		let suffix = "," + rootDeptId.ToString()
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			let dId = RowInt(res.rows[i], "dept_id", 0)
+			let anc = RowStr(res.rows[i], "ancestors", "")
+			if dId == rootDeptId || anc.Contains(needle) || anc.EndsWith(suffix) {
+				out.Push(dId)
+			}
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	/// Resolves the effective 5-level `DataScopeContext` for `userId` from SQL tables.
+	pub fun ResolveDataScope(self, userId: I64) -> DataScopeContext ! sprout.AppError {
+		let uOpt = try self.FindUserById(userId)
+		let u = match uOpt {
+			.Some(v) => v
+			.None => {
+				return .Ok(DataScopeContext{
+					userId: userId
+					deptId: 0
+					isAdmin: false
+					dataScope: DATA_SCOPE_SELF
+					customDeptIds: []
+					deptAndChildIds: []
+				})
+			}
+		}
+		if u.userId == 1 || ContainsI64(u.roleIds, 1) {
+			return .Ok(DataScopeContext{
+				userId: u.userId
+				deptId: u.deptId
+				isAdmin: true
+				dataScope: DATA_SCOPE_ALL
+				customDeptIds: []
+				deptAndChildIds: []
+			})
+		}
+		var bestScope = DATA_SCOPE_SELF
+		let customDepts: List[I64] = []
+		if u.roleIds.Len() > 0 {
+			let rw = orm.QueryWrapper.New("sys_role").EqText("del_flag", "0").EqText("status", "0").InInts("role_id", u.roleIds)
+			let rRes = try ExecSelectWrapper(self.database, rw)
+			var i: I64 = 0
+			for i < rRes.rows.Len() {
+				let role = RowToRole(rRes.rows[i])
+				let ds = ParseDataScopeInt(role.dataScope)
+				if ds < bestScope {
+					bestScope = ds
+				}
+				if ds == DATA_SCOPE_CUSTOM {
+					let rdRes = try QueryNamed(self.database, self.templates, "FindRoleDeptIds", IdParamMap("role_id", role.roleId))
+					let dIds = CollectIdColumn(rdRes, "dept_id")
+					var di: I64 = 0
+					for di < dIds.Len() {
+						if !ContainsI64(customDepts, dIds[di]) {
+							customDepts.Push(dIds[di])
+						}
+						di += 1
+					}
+				}
+				i += 1
+			}
+		}
+		let subtree = try self.CollectDeptSubtreeIds(u.deptId)
+		.Ok(DataScopeContext{
+			userId: u.userId
+			deptId: u.deptId
+			isAdmin: false
+			dataScope: bestScope
+			customDeptIds: customDepts
+			deptAndChildIds: subtree
+		})
+	}
+
+	pub fun FindUserByName(self, userName: String) -> ?SysUser ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_user").EqText("del_flag", "0").EqText("user_name", userName).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		let hydrated = try self.HydrateUserRelations(RowToUser(res.rows[0]))
+		.Ok(.Some(hydrated))
+	}
+
+	pub fun FindUserById(self, userId: I64) -> ?SysUser ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_user").EqText("del_flag", "0").EqInt("user_id", userId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		let hydrated = try self.HydrateUserRelations(RowToUser(res.rows[0]))
+		.Ok(.Some(hydrated))
+	}
+
+	pub fun UpdateUserPassword(self, userId: I64, newHash: String) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_user").SetText("password", newHash).EqInt("user_id", userId).EqText("del_flag", "0")
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun UpdateUserLoginMeta(self, userId: I64, ip: String, ts: String) -> Unit ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_user").SetText("login_ip", ip).SetText("login_date", ts).EqInt("user_id", userId)
+		_ = try ExecUpdateWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun ListUsers(self, userName: String, phonenumber: String, status: String, deptId: I64, scope: DataScopeContext, pq: PageQuery) -> PageResult[SysUser] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_user").Select(["user_id", "dept_id", "user_name", "nick_name", "user_type", "email", "phonenumber", "sex", "avatar", "status", "del_flag", "login_ip", "login_date", "create_by", "create_time", "remark"]).EqText("del_flag", "0")
+		if userName.Len() > 0 {
+			w = w.Like("user_name", LikePattern(userName))
+		}
+		if phonenumber.Len() > 0 {
+			w = w.Like("phonenumber", LikePattern(phonenumber))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		if deptId > 0 {
+			let filterDepts = try self.CollectDeptSubtreeIds(deptId)
+			if filterDepts.Len() == 0 { return .Ok(PageResult[SysUser].Of([], 0)) }
+			w = w.InInts("dept_id", filterDepts)
+		}
+		w = ApplyDataScopeWrapper(w, scope, "dept_id", "user_id")
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "user_id", false, USER_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysUser].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToUser(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysUser].Of(rows, total))
+	}
+
+	pub fun CreateUser(self, input: SysUser) -> SysUser ! sprout.AppError {
+		if let .Some(_) = try self.FindUserByName(input.userName) {
+			return .Err(sprout.AppError.Conflict("username already exists: " + input.userName))
+		}
+		let cols = ["dept_id", "user_name", "nick_name", "user_type", "email", "phonenumber", "sex", "avatar", "password", "status", "del_flag", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Int(input.deptId), sql_builder.SqlParam.Text(input.userName), sql_builder.SqlParam.Text(input.nickName), sql_builder.SqlParam.Text(input.userType), sql_builder.SqlParam.Text(input.email), sql_builder.SqlParam.Text(input.phonenumber), sql_builder.SqlParam.Text(input.sex), sql_builder.SqlParam.Text(input.avatar), sql_builder.SqlParam.Text(input.password), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text("0"), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_user", cols, vals)
+		var created = input
+		created.userId = res.lastInsertId
+		created.delFlag = "0"
+		if created.userId > 0 {
+			_ = try self.SetUserRoles(created.userId, input.roleIds)
+			try self.ReplaceUserPosts(created.userId, input.postIds)
+		}
+		.Ok(created)
+	}
+
+	pub fun UpdateUser(self, patch: SysUser) -> Bool ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_user").EqInt("user_id", patch.userId).EqText("del_flag", "0").SetText("email", patch.email).SetText("phonenumber", patch.phonenumber).SetText("remark", patch.remark)
+		if patch.deptId > 0 {
+			w = w.SetInt("dept_id", patch.deptId)
+		}
+		if patch.nickName.Len() > 0 {
+			w = w.SetText("nick_name", patch.nickName)
+		}
+		if patch.sex.Len() > 0 {
+			w = w.SetText("sex", patch.sex)
+		}
+		if patch.status.Len() > 0 {
+			w = w.SetText("status", patch.status)
+		}
+		let res = try ExecUpdateWrapper(self.database, w)
+		if patch.roleIds.Len() > 0 {
+			_ = try self.SetUserRoles(patch.userId, patch.roleIds)
+		}
+		if patch.postIds.Len() > 0 {
+			try self.ReplaceUserPosts(patch.userId, patch.postIds)
+		}
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! sprout.AppError {
+		if userId == 1 {
+			return .Err(sprout.AppError.Forbidden("cannot modify super administrator status"))
+		}
+		let w = orm.QueryWrapper.New("sys_user").SetText("status", status).EqInt("user_id", userId).EqText("del_flag", "0")
+		let res = try ExecUpdateWrapper(self.database, w)
+		if res.rowsAffected == 0 {
+			return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		.Ok(.())
+	}
+
+	pub fun SetUserRoles(self, userId: I64, roleIds: List[I64]) -> Bool ! sprout.AppError {
+		let tpls = self.templates
+		let dialect = self.dialect
+		let delBuilt = try CompileNamedSql(tpls, "DeleteUserRoles", dialect, IdParamMap("user_id", userId))
+		let insList: List[sql_builder.BuiltSql] = []
+		var i: I64 = 0
+		for i < roleIds.Len() {
+			insList.Push(try CompileNamedSql(tpls, "InsertUserRole", dialect, PairParamMap("user_id", userId, "role_id", roleIds[i])))
+			i += 1
+		}
+		let txRes = self.database.WithTx((tx: db.Tx) => {
+			_ = try tx.ExecBuilt(delBuilt)
+			var k: I64 = 0
+			for k < insList.Len() {
+				_ = try tx.ExecBuilt(insList[k])
+				k += 1
+			}
+			.Ok(.())
+		})
+		match txRes {
+			.Ok(_) => .Ok(true)
+			.Err(e) => .Err(MapDbErr(e))
+		}
+	}
+
+	fun ReplaceUserPosts(self, userId: I64, postIds: List[I64]) -> Unit ! sprout.AppError {
+		let tpls = self.templates
+		let dialect = self.dialect
+		let delBuilt = try CompileNamedSql(tpls, "DeleteUserPosts", dialect, IdParamMap("user_id", userId))
+		let insList: List[sql_builder.BuiltSql] = []
+		var i: I64 = 0
+		for i < postIds.Len() {
+			insList.Push(try CompileNamedSql(tpls, "InsertUserPost", dialect, PairParamMap("user_id", userId, "post_id", postIds[i])))
+			i += 1
+		}
+		let txRes = self.database.WithTx((tx: db.Tx) => {
+			_ = try tx.ExecBuilt(delBuilt)
+			var k: I64 = 0
+			for k < insList.Len() {
+				_ = try tx.ExecBuilt(insList[k])
+				k += 1
+			}
+			.Ok(.())
+		})
+		match txRes {
+			.Ok(_) => .Ok(.())
+			.Err(e) => .Err(MapDbErr(e))
+		}
+	}
+
+	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ContainsI64(ids, 1) {
+			return .Err(sprout.AppError.Forbidden("cannot delete super administrator"))
+		}
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_user").SetText("del_flag", "2").InInts("user_id", ids)
+		_ = try ExecUpdateWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun GetUserRolesAndPerms(self, userId: I64) -> struct(List[SysRole], List[String]) ! sprout.AppError {
+		let uOpt = try self.FindUserById(userId)
+		let u = match uOpt {
+			.Some(v) => v
+			.None => return .Ok(.([], []))
+		}
+		let isAdmin = u.userId == 1 || ContainsI64(u.roleIds, 1)
+		let userRoles: List[SysRole] = []
+		let allowedMenuIds: List[I64] = []
+		if u.roleIds.Len() > 0 {
+			let rw = orm.QueryWrapper.New("sys_role").EqText("del_flag", "0").InInts("role_id", u.roleIds)
+			let rRes = try ExecSelectWrapper(self.database, rw)
+			var i: I64 = 0
+			for i < rRes.rows.Len() {
+				var role = RowToRole(rRes.rows[i])
+				let rmRes = try QueryNamed(self.database, self.templates, "FindRoleMenuIds", IdParamMap("role_id", role.roleId))
+				role.menuIds = CollectIdColumn(rmRes, "menu_id")
+				userRoles.Push(role)
+				var mi: I64 = 0
+				for mi < role.menuIds.Len() {
+					if !ContainsI64(allowedMenuIds, role.menuIds[mi]) {
+						allowedMenuIds.Push(role.menuIds[mi])
+					}
+					mi += 1
+				}
+				i += 1
+			}
+		}
+		let perms: List[String] = []
+		if isAdmin {
+			perms.Push("*:*:*")
+		} else if allowedMenuIds.Len() > 0 {
+			let mw = orm.QueryWrapper.New("sys_menu").EqText("status", "0").InInts("menu_id", allowedMenuIds)
+			let mRes = try ExecSelectWrapper(self.database, mw)
+			var i: I64 = 0
+			for i < mRes.rows.Len() {
+				let mn = RowToMenu(mRes.rows[i])
+				if mn.perms.Len() > 0 && !ContainsStr(perms, mn.perms) {
+					perms.Push(mn.perms)
+				}
+				i += 1
+			}
+		}
+		.Ok(.(userRoles, perms))
+	}
+
+	pub fun GetMenusForUser(self, userId: I64) -> List[SysMenu] ! sprout.AppError {
+		let uOpt = try self.FindUserById(userId)
+		let u = match uOpt {
+			.Some(v) => v
+			.None => return .Ok([])
+		}
+		let isAdmin = u.userId == 1 || ContainsI64(u.roleIds, 1)
+		if isAdmin {
+			let mw = orm.QueryWrapper.New("sys_menu").EqText("status", "0").OrderByAllowed("order_num", false, MENU_ORDER_COLS)
+			let mRes = try ExecSelectWrapper(self.database, mw)
+			let out = List[SysMenu].WithCapacity(mRes.rows.Len())
+			var i: I64 = 0
+			for i < mRes.rows.Len() {
+				out.Push(RowToMenu(mRes.rows[i]))
+				i += 1
+			}
+			return .Ok(out)
+		}
+		if u.roleIds.Len() == 0 { return .Ok([]) }
+		let allowedMenuIds: List[I64] = []
+		let rw = orm.QueryWrapper.New("sys_role").EqText("del_flag", "0").EqText("status", "0").InInts("role_id", u.roleIds)
+		let rRes = try ExecSelectWrapper(self.database, rw)
+		var ri: I64 = 0
+		for ri < rRes.rows.Len() {
+			let roleId = RowInt(rRes.rows[ri], "role_id", 0)
+			let rmRes = try QueryNamed(self.database, self.templates, "FindRoleMenuIds", IdParamMap("role_id", roleId))
+			let mIds = CollectIdColumn(rmRes, "menu_id")
+			var mi: I64 = 0
+			for mi < mIds.Len() {
+				if !ContainsI64(allowedMenuIds, mIds[mi]) {
+					allowedMenuIds.Push(mIds[mi])
+				}
+				mi += 1
+			}
+			ri += 1
+		}
+		if allowedMenuIds.Len() == 0 { return .Ok([]) }
+		let mw = orm.QueryWrapper.New("sys_menu").EqText("status", "0").InInts("menu_id", allowedMenuIds).OrderByAllowed("order_num", false, MENU_ORDER_COLS)
+		let mRes = try ExecSelectWrapper(self.database, mw)
+		let out = List[SysMenu].WithCapacity(mRes.rows.Len())
+		var i: I64 = 0
+		for i < mRes.rows.Len() {
+			out.Push(RowToMenu(mRes.rows[i]))
+			i += 1
+		}
+		.Ok(out)
+	}
+}

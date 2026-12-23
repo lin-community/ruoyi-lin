@@ -1,0 +1,238 @@
+//! `SqlStore` extensions for Dict Type, Dict Data, Config, and Notice CRUD.
+
+import orm
+import sprout
+import sql_builder
+
+def SqlStore {
+	// ── Dict Type & Data CRUD ─────────────────────────────────────
+
+	pub fun ListDictTypes(self, dictName: String, dictType: String, status: String, pq: PageQuery) -> PageResult[SysDictType] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_dict_type")
+		if dictName.Len() > 0 {
+			w = w.Like("dict_name", LikePattern(dictName))
+		}
+		if dictType.Len() > 0 {
+			w = w.Like("dict_type", LikePattern(dictType))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "dict_id", false, DICT_TYPE_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysDictType].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToDictType(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysDictType].Of(rows, total))
+	}
+
+	pub fun FindDictTypeById(self, dictId: I64) -> ?SysDictType ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_dict_type").EqInt("dict_id", dictId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToDictType(res.rows[0])))
+	}
+
+	pub fun CreateDictType(self, input: SysDictType) -> SysDictType ! sprout.AppError {
+		let cols = ["dict_name", "dict_type", "status", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.dictName), sql_builder.SqlParam.Text(input.dictType), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_dict_type", cols, vals)
+		var out = input
+		out.dictId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdateDictType(self, patch: SysDictType) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_dict_type").EqInt("dict_id", patch.dictId).SetText("dict_name", patch.dictName).SetText("dict_type", patch.dictType).SetText("status", patch.status).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteDictTypes(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_dict_type").InInts("dict_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun ListDictData(self, dictType: String, dictLabel: String, status: String, pq: PageQuery) -> PageResult[SysDictData] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_dict_data")
+		if dictType.Len() > 0 {
+			w = w.EqText("dict_type", dictType)
+		}
+		if dictLabel.Len() > 0 {
+			w = w.Like("dict_label", LikePattern(dictLabel))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "dict_sort", false, DICT_DATA_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysDictData].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToDictData(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysDictData].Of(rows, total))
+	}
+
+	pub fun ListDictDataByType(self, dictType: String) -> List[SysDictData] ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_dict_data").EqText("dict_type", dictType).EqText("status", "0").OrderByAllowed("dict_sort", false, DICT_DATA_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, w)
+		let out = List[SysDictData].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			out.Push(RowToDictData(res.rows[i]))
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun FindDictDataByCode(self, dictCode: I64) -> ?SysDictData ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_dict_data").EqInt("dict_code", dictCode).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToDictData(res.rows[0])))
+	}
+
+	pub fun CreateDictData(self, input: SysDictData) -> SysDictData ! sprout.AppError {
+		let cols = ["dict_sort", "dict_label", "dict_value", "dict_type", "css_class", "list_class", "is_default", "status", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Int(input.dictSort), sql_builder.SqlParam.Text(input.dictLabel), sql_builder.SqlParam.Text(input.dictValue), sql_builder.SqlParam.Text(input.dictType), sql_builder.SqlParam.Text(input.cssClass), sql_builder.SqlParam.Text(input.listClass), sql_builder.SqlParam.Text(input.isDefault), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_dict_data", cols, vals)
+		var out = input
+		out.dictCode = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdateDictData(self, patch: SysDictData) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_dict_data").EqInt("dict_code", patch.dictCode).SetInt("dict_sort", patch.dictSort).SetText("dict_label", patch.dictLabel).SetText("dict_value", patch.dictValue).SetText("dict_type", patch.dictType).SetText("css_class", patch.cssClass).SetText("list_class", patch.listClass).SetText("is_default", patch.isDefault).SetText("status", patch.status).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteDictData(self, codes: List[I64]) -> Unit ! sprout.AppError {
+		if codes.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_dict_data").InInts("dict_code", codes)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	// ── Config & Notice CRUD ──────────────────────────────────────
+
+	pub fun ListConfigs(self, configName: String, configKey: String, configType: String, pq: PageQuery) -> PageResult[SysConfig] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_config")
+		if configName.Len() > 0 {
+			w = w.Like("config_name", LikePattern(configName))
+		}
+		if configKey.Len() > 0 {
+			w = w.Like("config_key", LikePattern(configKey))
+		}
+		if configType.Len() > 0 {
+			w = w.EqText("config_type", configType)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "config_id", false, CONFIG_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysConfig].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToConfig(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysConfig].Of(rows, total))
+	}
+
+	pub fun FindConfigById(self, configId: I64) -> ?SysConfig ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_config").EqInt("config_id", configId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToConfig(res.rows[0])))
+	}
+
+	pub fun FindConfigValueByKey(self, configKey: String) -> ?String ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_config").Select(["config_value"]).EqText("config_key", configKey).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowStr(res.rows[0], "config_value", "")))
+	}
+
+	pub fun CreateConfig(self, input: SysConfig) -> SysConfig ! sprout.AppError {
+		let cols = ["config_name", "config_key", "config_value", "config_type", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.configName), sql_builder.SqlParam.Text(input.configKey), sql_builder.SqlParam.Text(input.configValue), sql_builder.SqlParam.Text(input.configType), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_config", cols, vals)
+		var out = input
+		out.configId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdateConfig(self, patch: SysConfig) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_config").EqInt("config_id", patch.configId).SetText("config_name", patch.configName).SetText("config_key", patch.configKey).SetText("config_value", patch.configValue).SetText("config_type", patch.configType).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteConfigs(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_config").InInts("config_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun ListNotices(self, noticeTitle: String, noticeType: String, createBy: String, pq: PageQuery) -> PageResult[SysNotice] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_notice")
+		if noticeTitle.Len() > 0 {
+			w = w.Like("notice_title", LikePattern(noticeTitle))
+		}
+		if noticeType.Len() > 0 {
+			w = w.EqText("notice_type", noticeType)
+		}
+		if createBy.Len() > 0 {
+			w = w.Like("create_by", LikePattern(createBy))
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "notice_id", true, NOTICE_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysNotice].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToNotice(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysNotice].Of(rows, total))
+	}
+
+	pub fun FindNoticeById(self, noticeId: I64) -> ?SysNotice ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_notice").EqInt("notice_id", noticeId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToNotice(res.rows[0])))
+	}
+
+	pub fun CreateNotice(self, input: SysNotice) -> SysNotice ! sprout.AppError {
+		let cols = ["notice_title", "notice_type", "notice_content", "status", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.noticeTitle), sql_builder.SqlParam.Text(input.noticeType), sql_builder.SqlParam.Text(input.noticeContent), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_notice", cols, vals)
+		var out = input
+		out.noticeId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdateNotice(self, patch: SysNotice) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_notice").EqInt("notice_id", patch.noticeId).SetText("notice_title", patch.noticeTitle).SetText("notice_type", patch.noticeType).SetText("notice_content", patch.noticeContent).SetText("status", patch.status).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteNotices(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_notice").InInts("notice_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+}

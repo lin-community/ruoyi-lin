@@ -1,0 +1,254 @@
+//! Pure-Lin GM/T 0004-2012 SM3 cryptographic hash (zero IO, cross-target safe).
+//!
+//! Works identically on native targets, `wasm32-wasi`, `wasm32-none`, and `js-none`.
+
+const HEX_CHARS: Slice[U8] = b"0123456789abcdef"
+
+/// Compares two byte slices in constant time with respect to their contents.
+pub fun ConstantTimeEqual(a: Slice[U8], b: Slice[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var diff: U8 = 0u8
+	var i: I64 = 0
+	for i < a.Len() {
+		diff = diff | a[i] ^ b[i]
+		i += 1
+	}
+	diff == 0u8
+}
+
+/// Compares two strings in constant time with respect to their UTF-8 bytes.
+pub fun ConstantTimeEqualStr(a: String, b: String) -> Bool {
+	ConstantTimeEqual(a.Bytes(), b.Bytes())
+}
+
+/// Encodes raw bytes as a lowercase hexadecimal string.
+pub fun BytesToHex(bytes: Slice[U8]) -> String {
+	let n = bytes.Len()
+	let sb = StringBuilder.WithCapacity(n * 2)
+	var i: I64 = 0
+	for i < n {
+		let v = bytes[i] as I64
+		sb.AppendByte(HEX_CHARS[v >> 4 & 15])
+		sb.AppendByte(HEX_CHARS[v & 15])
+		i += 1
+	}
+	sb.Build()
+}
+
+@NoGC
+fun ReadBeU32(buf: Slice[U8], off: I64) -> U32 {
+	let b0 = buf[off] as U32
+	let b1 = buf[off + 1] as U32
+	let b2 = buf[off + 2] as U32
+	let b3 = buf[off + 3] as U32
+	b0 << 24 | b1 << 16 | b2 << 8 | b3
+}
+
+fun PushBeU32(out: List[U8], v: U32) {
+	out.Push((v >> 24 & 255u32) as U8)
+	out.Push((v >> 16 & 255u32) as U8)
+	out.Push((v >> 8 & 255u32) as U8)
+	out.Push((v & 255u32) as U8)
+}
+
+@NoGC
+fun Rotl32(x: U32, n: I64) -> U32 {
+	let s = (n & 31) as U32
+	if s == 0u32 { return x }
+	x << s | x >> 32u32 - s
+}
+
+@NoGC
+fun Sm3P0(x: U32) -> U32 {
+	x ^ Rotl32(x, 9) ^ Rotl32(x, 17)
+}
+
+@NoGC
+fun Sm3P1(x: U32) -> U32 {
+	x ^ Rotl32(x, 15) ^ Rotl32(x, 23)
+}
+
+/// Streaming GM/T 0004-2012 SM3 hash state.
+pub struct Sm3Hasher {
+	v0: U32
+	v1: U32
+	v2: U32
+	v3: U32
+	v4: U32
+	v5: U32
+	v6: U32
+	v7: U32
+	buf: List[U8]
+	totalBytes: U64
+}
+
+def Sm3Hasher {
+	/// Creates a fresh SM3 streaming hasher initialized with the GM/T 0004-2012 IV.
+	pub fun New() -> Sm3Hasher {
+		Sm3Hasher{
+			v0: 0x7380166Fu32
+			v1: 0x4914B2B9u32
+			v2: 0x172442D7u32
+			v3: 0xDA8A0600u32
+			v4: 0xA96F30BCu32
+			v5: 0x163138AAu32
+			v6: 0xE38DEE4Du32
+			v7: 0xB0FB0E4Eu32
+			buf: List[U8].WithCapacity(64)
+			totalBytes: 0u64
+		}
+	}
+
+	fun CompressBlock(var self, block: Slice[U8], off: I64) {
+		var w: Array[U32, 68] = Array.Zero()
+		var j: I64 = 0
+		for j < 16 {
+			w.Set(j, ReadBeU32(block, off + j * 4))
+			j += 1
+		}
+		for j < 68 {
+			let x = w[j - 16] ^ w[j - 9] ^ Rotl32(w[j - 3], 15)
+			w.Set(j, Sm3P1(x) ^ Rotl32(w[j - 13], 7) ^ w[j - 6])
+			j += 1
+		}
+
+		var a = self.v0
+		var b = self.v1
+		var c = self.v2
+		var d = self.v3
+		var e = self.v4
+		var f = self.v5
+		var g = self.v6
+		var h = self.v7
+
+		j = 0
+		for j < 64 {
+			let tj = if j < 16 { 0x79CC4519u32 } else { 0x7A879D8Au32 }
+			let a12 = Rotl32(a, 12)
+			let ss1 = Rotl32(a12 + e + Rotl32(tj, j), 7)
+			let ss2 = ss1 ^ a12
+			let ff = if j < 16 { a ^ b ^ c } else { a & b | a & c | b & c }
+			let gg = if j < 16 { e ^ f ^ g } else { e & f | (e ^ 0xFFFFFFFFu32) & g }
+			let wp = w[j] ^ w[j + 4]
+			let tt1 = ff + d + ss2 + wp
+			let tt2 = gg + h + ss1 + w[j]
+			d = c
+			c = Rotl32(b, 9)
+			b = a
+			a = tt1
+			h = g
+			g = Rotl32(f, 19)
+			f = e
+			e = Sm3P0(tt2)
+			j += 1
+		}
+
+		self.v0 = self.v0 ^ a
+		self.v1 = self.v1 ^ b
+		self.v2 = self.v2 ^ c
+		self.v3 = self.v3 ^ d
+		self.v4 = self.v4 ^ e
+		self.v5 = self.v5 ^ f
+		self.v6 = self.v6 ^ g
+		self.v7 = self.v7 ^ h
+	}
+
+	/// Feeds raw bytes into the SM3 hash state.
+	pub fun Write(var self, data: Slice[U8]) {
+		let n = data.Len()
+		if n == 0 { return }
+		self.totalBytes = self.totalBytes + n as U64
+
+		var pos: I64 = 0
+		if self.buf.Len() > 0 {
+			for pos < n && self.buf.Len() < 64 {
+				self.buf.Push(data[pos])
+				pos += 1
+			}
+			if self.buf.Len() == 64 {
+				let full = self.buf.AsSlice()
+				self.CompressBlock(full, 0)
+				self.buf.Clear()
+			}
+		}
+
+		for pos + 64 <= n {
+			self.CompressBlock(data, pos)
+			pos += 64
+		}
+
+		for pos < n {
+			self.buf.Push(data[pos])
+			pos += 1
+		}
+	}
+
+	/// Feeds UTF-8 string bytes into the SM3 hash state.
+	pub fun WriteString(var self, s: String) {
+		self.Write(s.Bytes())
+	}
+
+	/// Computes the 32-byte SM3 digest without mutating `self`.
+	pub fun Finalize(self) -> List[U8] {
+		let pad = List[U8].WithCapacity(self.buf.Len() + 72)
+		pad.AppendSlice(self.buf.AsSlice())
+		pad.Push(0x80u8)
+		for pad.Len() % 64 != 56 {
+			pad.Push(0u8)
+		}
+		let bitLen = self.totalBytes * 8u64
+		var sh: I64 = 56
+		for sh >= 0 {
+			pad.Push((bitLen >> sh as U64 & 255u64) as U8)
+			sh -= 8
+		}
+
+		var tmp = Sm3Hasher{
+			v0: self.v0
+			v1: self.v1
+			v2: self.v2
+			v3: self.v3
+			v4: self.v4
+			v5: self.v5
+			v6: self.v6
+			v7: self.v7
+			buf: []
+			totalBytes: self.totalBytes
+		}
+		let padSlice = pad.AsSlice()
+		var off: I64 = 0
+		for off < padSlice.Len() {
+			tmp.CompressBlock(padSlice, off)
+			off += 64
+		}
+
+		let out = List[U8].WithCapacity(32)
+		PushBeU32(out, tmp.v0)
+		PushBeU32(out, tmp.v1)
+		PushBeU32(out, tmp.v2)
+		PushBeU32(out, tmp.v3)
+		PushBeU32(out, tmp.v4)
+		PushBeU32(out, tmp.v5)
+		PushBeU32(out, tmp.v6)
+		PushBeU32(out, tmp.v7)
+		out
+	}
+}
+
+/// Computes the 32-byte GM/T 0004-2012 SM3 digest of `data`.
+pub fun Sm3Sum(data: Slice[U8]) -> List[U8] {
+	var h = Sm3Hasher.New()
+	h.Write(data)
+	h.Finalize()
+}
+
+/// Computes the lowercase 64-char hexadecimal SM3 digest of `data`.
+pub fun Sm3Hex(data: Slice[U8]) -> String {
+	let digest = Sm3Sum(data)
+	BytesToHex(digest.AsSlice())
+}
+
+/// Computes the lowercase 64-char hexadecimal SM3 digest of UTF-8 string `s`.
+pub fun Sm3HexString(s: String) -> String {
+	Sm3Hex(s.Bytes())
+}

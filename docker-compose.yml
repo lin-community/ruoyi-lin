@@ -1,0 +1,88 @@
+# RuoYi-Lin local/demo infrastructure stack
+#
+# Default (MySQL 8 + Redis):
+#   docker compose up -d
+#
+# With optional PostgreSQL 16:
+#   docker compose --profile postgres up -d
+#
+# Backend environment variables for MySQL mode:
+#   export RUOYI_STORE=mysql
+#   export RUOYI_MYSQL_DSN="ruoyi:${MYSQL_PASSWORD:-ruoyi_dev_pass}@tcp(127.0.0.1:${MYSQL_PORT:-3306})/ruoyi?tls=disabled"
+#   export RUOYI_CACHE=redis
+#   export RUOYI_REDIS_ADDR="127.0.0.1:${REDIS_PORT:-6379}"
+#
+# Backend environment variables for PostgreSQL mode:
+#   export RUOYI_STORE=postgres
+#   export RUOYI_POSTGRES_URL="postgres://ruoyi:${POSTGRES_PASSWORD:-ruoyi_dev_pass}@127.0.0.1:${POSTGRES_PORT:-5432}/ruoyi?sslmode=disable"
+#   export RUOYI_CACHE=redis
+#   export RUOYI_REDIS_ADDR="127.0.0.1:${REDIS_PORT:-6379}"
+#
+# NOTE: Replace all default passwords below before any non-local deployment.
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: ruoyi-lin-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ruoyi}
+      MYSQL_USER: ${MYSQL_USER:-ruoyi}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ruoyi_dev_pass}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_dev_pass}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql/ry_mysql.sql:/docker-entrypoint-initdb.d/01-ry_mysql.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    container_name: ruoyi-lin-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ruoyi-lin-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ruoyi}
+      POSTGRES_USER: ${POSTGRES_USER:-ruoyi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ruoyi_dev_pass}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/ry_postgres.sql:/docker-entrypoint-initdb.d/01-ry_postgres.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  mysql_data:
+  redis_data:
+  postgres_data:

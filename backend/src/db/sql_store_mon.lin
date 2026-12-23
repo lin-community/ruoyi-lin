@@ -1,0 +1,258 @@
+//! `SqlStore` extensions for OperLog, LoginInfor, Online Sessions, Jobs, and JobLogs.
+
+import db
+import orm
+import sprout
+import sql_builder
+import std.json
+
+def SqlStore {
+	// ── Operation & Login Audit Logs ──────────────────────────────
+
+	pub fun AddOperLog(self, input: SysOperLog) -> SysOperLog ! sprout.AppError {
+		let cols = ["trace_id", "title", "business_type", "method", "request_method", "operator_type", "oper_name", "dept_name", "oper_url", "oper_ip", "oper_location", "oper_param", "json_result", "status", "error_msg", "cost_time"]
+		let vals = [sql_builder.SqlParam.Text(input.traceId), sql_builder.SqlParam.Text(input.title), sql_builder.SqlParam.Int(input.businessType), sql_builder.SqlParam.Text(input.method), sql_builder.SqlParam.Text(input.requestMethod), sql_builder.SqlParam.Int(input.operatorType), sql_builder.SqlParam.Text(input.operName), sql_builder.SqlParam.Text(input.deptName), sql_builder.SqlParam.Text(input.operUrl), sql_builder.SqlParam.Text(input.operIp), sql_builder.SqlParam.Text(input.operLocation), sql_builder.SqlParam.Text(input.operParam), sql_builder.SqlParam.Text(input.jsonResult), sql_builder.SqlParam.Int(input.status), sql_builder.SqlParam.Text(input.errorMsg), sql_builder.SqlParam.Int(input.costTime)]
+		let res = try ExecInsert(self.database, "sys_oper_log", cols, vals)
+		var out = input
+		out.operId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun ListOperLogs(self, title: String, operName: String, pq: PageQuery) -> PageResult[SysOperLog] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_oper_log")
+		if title.Len() > 0 {
+			w = w.Like("title", LikePattern(title))
+		}
+		if operName.Len() > 0 {
+			w = w.Like("oper_name", LikePattern(operName))
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "oper_id", true, OPER_LOG_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysOperLog].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToOperLog(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysOperLog].Of(rows, total))
+	}
+
+	pub fun DeleteOperLogs(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_oper_log").InInts("oper_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun CleanOperLogs(self) -> Unit ! sprout.AppError {
+		let empty = Map[String, db.DbValue].New()
+		_ = try ExecNamed(self.database, self.templates, "CleanOperLogs", empty)
+		.Ok(.())
+	}
+
+	pub fun AddLoginInfor(self, input: SysLoginInfor) -> SysLoginInfor ! sprout.AppError {
+		let cols = ["trace_id", "user_name", "ipaddr", "login_location", "browser", "os", "status", "msg"]
+		let vals = [sql_builder.SqlParam.Text(input.traceId), sql_builder.SqlParam.Text(input.userName), sql_builder.SqlParam.Text(input.ipaddr), sql_builder.SqlParam.Text(input.loginLocation), sql_builder.SqlParam.Text(input.browser), sql_builder.SqlParam.Text(input.os), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.msg)]
+		let res = try ExecInsert(self.database, "sys_logininfor", cols, vals)
+		var out = input
+		out.infoId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun ListLoginInfors(self, userName: String, ipaddr: String, status: String, pq: PageQuery) -> PageResult[SysLoginInfor] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_logininfor")
+		if userName.Len() > 0 {
+			w = w.Like("user_name", LikePattern(userName))
+		}
+		if ipaddr.Len() > 0 {
+			w = w.Like("ipaddr", LikePattern(ipaddr))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "info_id", true, LOGIN_INFOR_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysLoginInfor].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToLoginInfor(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysLoginInfor].Of(rows, total))
+	}
+
+	pub fun DeleteLoginInfors(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_logininfor").InInts("info_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun CleanLoginInfors(self) -> Unit ! sprout.AppError {
+		let empty = Map[String, db.DbValue].New()
+		_ = try ExecNamed(self.database, self.templates, "CleanLoginInfors", empty)
+		.Ok(.())
+	}
+
+	// ── Online Session Tracking (ephemeral JWT jti registry) ──────
+
+	pub fun PutOnlineUser(self, u: OnlineUser) {
+		_ = <-self.onlineLock
+		let st = self.onlineState
+		let kept: List[OnlineUser] = []
+		var i: I64 = 0
+		for i < (*st).sessions.Len() {
+			if (*st).sessions[i].tokenId != u.tokenId {
+				kept.Push((*st).sessions[i])
+			}
+			i += 1
+		}
+		kept.Push(u)
+		(*st).sessions = kept
+		_ = self.onlineLock.TrySend(true)
+	}
+
+	pub fun RemoveOnlineUser(self, tokenId: String) -> Bool {
+		_ = <-self.onlineLock
+		let st = self.onlineState
+		let kept: List[OnlineUser] = []
+		var removed = false
+		var i: I64 = 0
+		for i < (*st).sessions.Len() {
+			if (*st).sessions[i].tokenId == tokenId {
+				removed = true
+			} else {
+				kept.Push((*st).sessions[i])
+			}
+			i += 1
+		}
+		(*st).sessions = kept
+		_ = self.onlineLock.TrySend(true)
+		removed
+	}
+
+	pub fun ListOnlineUsers(self, userName: String, ipaddr: String, pq: PageQuery) -> PageResult[OnlineUser] {
+		_ = <-self.onlineLock
+		let st = self.onlineState
+		let matched: List[OnlineUser] = []
+		var i: I64 = 0
+		for i < (*st).sessions.Len() {
+			let o = (*st).sessions[i]
+			if MatchesSubstr(o.userName, userName) && MatchesSubstr(o.ipaddr, ipaddr) {
+				matched.Push(o)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[OnlineUser].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.onlineLock.TrySend(true)
+		PageResult[OnlineUser].Of(page, total)
+	}
+
+	// ── Scheduled Jobs & Job Logs ─────────────────────────────────
+
+	pub fun ListJobs(self, jobName: String, jobGroup: String, status: String, pq: PageQuery) -> PageResult[SysJob] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_job")
+		if jobName.Len() > 0 {
+			w = w.Like("job_name", LikePattern(jobName))
+		}
+		if jobGroup.Len() > 0 {
+			w = w.EqText("job_group", jobGroup)
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "job_id", false, JOB_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysJob].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToJob(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysJob].Of(rows, total))
+	}
+
+	pub fun FindJobById(self, jobId: I64) -> ?SysJob ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_job").EqInt("job_id", jobId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToJob(res.rows[0])))
+	}
+
+	pub fun CreateJob(self, input: SysJob) -> SysJob ! sprout.AppError {
+		let cols = ["job_name", "job_group", "invoke_target", "cron_expression", "misfire_policy", "concurrent", "status", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.jobName), sql_builder.SqlParam.Text(input.jobGroup), sql_builder.SqlParam.Text(input.invokeTarget), sql_builder.SqlParam.Text(input.cronExpression), sql_builder.SqlParam.Text(input.misfirePolicy), sql_builder.SqlParam.Text(input.concurrent), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_job", cols, vals)
+		var out = input
+		out.jobId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdateJob(self, patch: SysJob) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_job").EqInt("job_id", patch.jobId).SetText("job_name", patch.jobName).SetText("job_group", patch.jobGroup).SetText("invoke_target", patch.invokeTarget).SetText("cron_expression", patch.cronExpression).SetText("misfire_policy", patch.misfirePolicy).SetText("concurrent", patch.concurrent).SetText("status", patch.status).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun UpdateJobStatus(self, jobId: I64, status: String) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_job").EqInt("job_id", jobId).SetText("status", status)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteJobs(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_job").InInts("job_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	pub fun AddJobLog(self, input: SysJobLog) -> SysJobLog ! sprout.AppError {
+		let cols = ["run_id", "job_name", "job_group", "invoke_target", "job_message", "status", "exception_info"]
+		let vals = [sql_builder.SqlParam.Text(input.runId), sql_builder.SqlParam.Text(input.jobName), sql_builder.SqlParam.Text(input.jobGroup), sql_builder.SqlParam.Text(input.invokeTarget), sql_builder.SqlParam.Text(input.jobMessage), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.exceptionInfo)]
+		let res = try ExecInsert(self.database, "sys_job_log", cols, vals)
+		var out = input
+		out.jobLogId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun ListJobLogs(self, jobName: String, pq: PageQuery) -> PageResult[SysJobLog] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_job_log")
+		if jobName.Len() > 0 {
+			w = w.Like("job_name", LikePattern(jobName))
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "job_log_id", true, JOB_LOG_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysJobLog].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToJobLog(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysJobLog].Of(rows, total))
+	}
+
+	pub fun CleanJobLogs(self) -> Unit ! sprout.AppError {
+		let empty = Map[String, db.DbValue].New()
+		_ = try ExecNamed(self.database, self.templates, "CleanJobLogs", empty)
+		.Ok(.())
+	}
+
+	pub fun SnapshotSummaryJson(self) -> String {
+		let m: Map[String, json.JsonValue] = [:]
+		m.Set("driver", JStr(self.database.DriverName()))
+		m.Set("dialect", JStr(self.dialect.Name()))
+		JObj(m).ToString()
+	}
+}

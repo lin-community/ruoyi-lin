@@ -1,0 +1,358 @@
+//! `SqlStore` extensions for Dept, Post, Menu, and Role CRUD across MySQL and PostgreSQL.
+
+import db
+import orm
+import sprout
+import sql_builder
+
+def SqlStore {
+	// ── Department CRUD ───────────────────────────────────────────
+
+	pub fun ListDepts(self, deptName: String, status: String, scope: DataScopeContext) -> List[SysDept] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_dept").EqText("del_flag", "0")
+		if deptName.Len() > 0 {
+			w = w.Like("dept_name", LikePattern(deptName))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		w = ApplyDataScopeWrapper(w, scope, "dept_id", "dept_id").OrderByAllowed("order_num", false, DEPT_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, w)
+		let out = List[SysDept].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			out.Push(RowToDept(res.rows[i]))
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun ListDeptsExclude(self, excludeId: I64) -> List[SysDept] ! sprout.AppError {
+		let excl = try self.CollectDeptSubtreeIds(excludeId)
+		let w = orm.QueryWrapper.New("sys_dept").EqText("del_flag", "0").OrderByAllowed("order_num", false, DEPT_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, w)
+		let out: List[SysDept] = []
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			let d = RowToDept(res.rows[i])
+			if !ContainsI64(excl, d.deptId) {
+				out.Push(d)
+			}
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun FindDeptById(self, deptId: I64) -> ?SysDept ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_dept").EqText("del_flag", "0").EqInt("dept_id", deptId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToDept(res.rows[0])))
+	}
+
+	pub fun CreateDept(self, input: SysDept) -> SysDept ! sprout.AppError {
+		var parentAnc = "0"
+		if input.parentId > 0 {
+			if let .Some(p) = try self.FindDeptById(input.parentId) {
+				parentAnc = p.ancestors + "," + input.parentId.ToString()
+			}
+		}
+		let cols = ["parent_id", "ancestors", "dept_name", "order_num", "leader", "phone", "email", "status", "del_flag", "create_by"]
+		let vals = [sql_builder.SqlParam.Int(input.parentId), sql_builder.SqlParam.Text(parentAnc), sql_builder.SqlParam.Text(input.deptName), sql_builder.SqlParam.Int(input.orderNum), sql_builder.SqlParam.Text(input.leader), sql_builder.SqlParam.Text(input.phone), sql_builder.SqlParam.Text(input.email), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text("0"), sql_builder.SqlParam.Text(input.createBy)]
+		let res = try ExecInsert(self.database, "sys_dept", cols, vals)
+		var out = input
+		out.deptId = res.lastInsertId
+		out.ancestors = parentAnc
+		out.delFlag = "0"
+		.Ok(out)
+	}
+
+	pub fun UpdateDept(self, patch: SysDept) -> Bool ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_dept").EqInt("dept_id", patch.deptId).EqText("del_flag", "0").SetInt("parent_id", patch.parentId).SetInt("order_num", patch.orderNum).SetText("leader", patch.leader).SetText("phone", patch.phone).SetText("email", patch.email)
+		if patch.deptName.Len() > 0 {
+			w = w.SetText("dept_name", patch.deptName)
+		}
+		if patch.status.Len() > 0 {
+			w = w.SetText("status", patch.status)
+		}
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteDept(self, deptId: I64) -> Unit ! sprout.AppError {
+		let cw = orm.QueryWrapper.New("sys_dept").EqText("del_flag", "0").EqInt("parent_id", deptId)
+		let children = try ExecCountWrapper(self.database, cw)
+		if children > 0 {
+			return .Err(sprout.AppError.Conflict("cannot delete department with active child departments"))
+		}
+		let w = orm.QueryWrapper.New("sys_dept").SetText("del_flag", "2").EqInt("dept_id", deptId)
+		_ = try ExecUpdateWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	// ── Post CRUD ─────────────────────────────────────────────────
+
+	pub fun ListPosts(self, postCode: String, postName: String, status: String, pq: PageQuery) -> PageResult[SysPost] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_post")
+		if postCode.Len() > 0 {
+			w = w.Like("post_code", LikePattern(postCode))
+		}
+		if postName.Len() > 0 {
+			w = w.Like("post_name", LikePattern(postName))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "post_sort", false, POST_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysPost].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToPost(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysPost].Of(rows, total))
+	}
+
+	pub fun AllPosts(self) -> List[SysPost] ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_post").OrderByAllowed("post_sort", false, POST_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, w)
+		let out = List[SysPost].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			out.Push(RowToPost(res.rows[i]))
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun FindPostById(self, postId: I64) -> ?SysPost ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_post").EqInt("post_id", postId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToPost(res.rows[0])))
+	}
+
+	pub fun CreatePost(self, input: SysPost) -> SysPost ! sprout.AppError {
+		let cols = ["post_code", "post_name", "post_sort", "status", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.postCode), sql_builder.SqlParam.Text(input.postName), sql_builder.SqlParam.Int(input.postSort), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_post", cols, vals)
+		var out = input
+		out.postId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdatePost(self, patch: SysPost) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_post").EqInt("post_id", patch.postId).SetText("post_code", patch.postCode).SetText("post_name", patch.postName).SetInt("post_sort", patch.postSort).SetText("status", patch.status).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeletePosts(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_post").InInts("post_id", ids)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	// ── Menu CRUD ─────────────────────────────────────────────────
+
+	pub fun ListMenus(self, menuName: String, status: String) -> List[SysMenu] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_menu")
+		if menuName.Len() > 0 {
+			w = w.Like("menu_name", LikePattern(menuName))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		w = w.OrderByAllowed("order_num", false, MENU_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, w)
+		let out = List[SysMenu].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			out.Push(RowToMenu(res.rows[i]))
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun FindMenuById(self, menuId: I64) -> ?SysMenu ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_menu").EqInt("menu_id", menuId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		.Ok(.Some(RowToMenu(res.rows[0])))
+	}
+
+	pub fun CreateMenu(self, input: SysMenu) -> SysMenu ! sprout.AppError {
+		let cols = ["menu_name", "parent_id", "order_num", "path", "component", "query", "route_name", "is_frame", "is_cache", "menu_type", "visible", "status", "perms", "icon", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.menuName), sql_builder.SqlParam.Int(input.parentId), sql_builder.SqlParam.Int(input.orderNum), sql_builder.SqlParam.Text(input.path), sql_builder.SqlParam.Text(input.component), sql_builder.SqlParam.Text(input.query), sql_builder.SqlParam.Text(input.routeName), sql_builder.SqlParam.Text(input.isFrame), sql_builder.SqlParam.Text(input.isCache), sql_builder.SqlParam.Text(input.menuType), sql_builder.SqlParam.Text(input.visible), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.perms), sql_builder.SqlParam.Text(input.icon), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_menu", cols, vals)
+		var out = input
+		out.menuId = res.lastInsertId
+		.Ok(out)
+	}
+
+	pub fun UpdateMenu(self, patch: SysMenu) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_menu").EqInt("menu_id", patch.menuId).SetText("menu_name", patch.menuName).SetInt("parent_id", patch.parentId).SetInt("order_num", patch.orderNum).SetText("path", patch.path).SetText("component", patch.component).SetText("menu_type", patch.menuType).SetText("visible", patch.visible).SetText("status", patch.status).SetText("perms", patch.perms).SetText("icon", patch.icon).SetText("remark", patch.remark)
+		let res = try ExecUpdateWrapper(self.database, w)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun DeleteMenu(self, menuId: I64) -> Unit ! sprout.AppError {
+		let cw = orm.QueryWrapper.New("sys_menu").EqInt("parent_id", menuId)
+		let children = try ExecCountWrapper(self.database, cw)
+		if children > 0 {
+			return .Err(sprout.AppError.Conflict("cannot delete menu with child entries"))
+		}
+		let w = orm.QueryWrapper.New("sys_menu").EqInt("menu_id", menuId)
+		_ = try ExecDeleteWrapper(self.database, w)
+		.Ok(.())
+	}
+
+	// ── Role CRUD & DataScope ─────────────────────────────────────
+
+	fun HydrateRoleRelations(self, role: SysRole) -> SysRole ! sprout.AppError {
+		var out = role
+		let rmRes = try QueryNamed(self.database, self.templates, "FindRoleMenuIds", IdParamMap("role_id", role.roleId))
+		out.menuIds = CollectIdColumn(rmRes, "menu_id")
+		let rdRes = try QueryNamed(self.database, self.templates, "FindRoleDeptIds", IdParamMap("role_id", role.roleId))
+		out.deptIds = CollectIdColumn(rdRes, "dept_id")
+		.Ok(out)
+	}
+
+	fun ReplaceRoleRelations(self, roleId: I64, delName: String, insName: String, colKey: String, ids: List[I64]) -> Unit ! sprout.AppError {
+		let tpls = self.templates
+		let dialect = self.dialect
+		let delBuilt = try CompileNamedSql(tpls, delName, dialect, IdParamMap("role_id", roleId))
+		let insList: List[sql_builder.BuiltSql] = []
+		var i: I64 = 0
+		for i < ids.Len() {
+			insList.Push(try CompileNamedSql(tpls, insName, dialect, PairParamMap("role_id", roleId, colKey, ids[i])))
+			i += 1
+		}
+		let txRes = self.database.WithTx((tx: db.Tx) => {
+			_ = try tx.ExecBuilt(delBuilt)
+			var k: I64 = 0
+			for k < insList.Len() {
+				_ = try tx.ExecBuilt(insList[k])
+				k += 1
+			}
+			.Ok(.())
+		})
+		match txRes {
+			.Ok(_) => .Ok(.())
+			.Err(e) => .Err(MapDbErr(e))
+		}
+	}
+
+	pub fun ListRoles(self, roleName: String, roleKey: String, status: String, pq: PageQuery) -> PageResult[SysRole] ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_role").EqText("del_flag", "0")
+		if roleName.Len() > 0 {
+			w = w.Like("role_name", LikePattern(roleName))
+		}
+		if roleKey.Len() > 0 {
+			w = w.Like("role_key", LikePattern(roleKey))
+		}
+		if status.Len() > 0 {
+			w = w.EqText("status", status)
+		}
+		let total = try ExecCountWrapper(self.database, w)
+		let paged = ApplyOrderAndPage(w, pq, "role_sort", false, ROLE_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, paged)
+		let rows = List[SysRole].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			rows.Push(RowToRole(res.rows[i]))
+			i += 1
+		}
+		.Ok(PageResult[SysRole].Of(rows, total))
+	}
+
+	pub fun AllRoles(self) -> List[SysRole] ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_role").EqText("del_flag", "0").OrderByAllowed("role_sort", false, ROLE_ORDER_COLS)
+		let res = try ExecSelectWrapper(self.database, w)
+		let out = List[SysRole].WithCapacity(res.rows.Len())
+		var i: I64 = 0
+		for i < res.rows.Len() {
+			out.Push(RowToRole(res.rows[i]))
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun FindRoleById(self, roleId: I64) -> ?SysRole ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_role").EqText("del_flag", "0").EqInt("role_id", roleId).Page(orm.PageRequest.New(1, 1))
+		let res = try ExecSelectWrapper(self.database, w)
+		if res.rows.Len() == 0 { return .Ok(.None) }
+		let hydrated = try self.HydrateRoleRelations(RowToRole(res.rows[0]))
+		.Ok(.Some(hydrated))
+	}
+
+	pub fun CreateRole(self, input: SysRole) -> SysRole ! sprout.AppError {
+		let cols = ["role_name", "role_key", "role_sort", "data_scope", "menu_check_strictly", "dept_check_strictly", "status", "del_flag", "create_by", "remark"]
+		let vals = [sql_builder.SqlParam.Text(input.roleName), sql_builder.SqlParam.Text(input.roleKey), sql_builder.SqlParam.Int(input.roleSort), sql_builder.SqlParam.Text(input.dataScope), sql_builder.SqlParam.Bool(input.menuCheckStrictly), sql_builder.SqlParam.Bool(input.deptCheckStrictly), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text("0"), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
+		let res = try ExecInsert(self.database, "sys_role", cols, vals)
+		var out = input
+		out.roleId = res.lastInsertId
+		out.delFlag = "0"
+		if out.roleId > 0 {
+			if out.menuIds.Len() > 0 {
+				try self.ReplaceRoleRelations(out.roleId, "DeleteRoleMenus", "InsertRoleMenu", "menu_id", out.menuIds)
+			}
+			if out.deptIds.Len() > 0 {
+				try self.ReplaceRoleRelations(out.roleId, "DeleteRoleDepts", "InsertRoleDept", "dept_id", out.deptIds)
+			}
+		}
+		.Ok(out)
+	}
+
+	pub fun UpdateRole(self, patch: SysRole) -> Bool ! sprout.AppError {
+		var w = orm.QueryWrapper.New("sys_role").EqInt("role_id", patch.roleId).EqText("del_flag", "0").SetInt("role_sort", patch.roleSort).SetText("remark", patch.remark)
+		if patch.roleName.Len() > 0 {
+			w = w.SetText("role_name", patch.roleName)
+		}
+		if patch.roleKey.Len() > 0 {
+			w = w.SetText("role_key", patch.roleKey)
+		}
+		if patch.status.Len() > 0 {
+			w = w.SetText("status", patch.status)
+		}
+		if patch.dataScope.Len() > 0 {
+			w = w.SetText("data_scope", patch.dataScope)
+		}
+		let res = try ExecUpdateWrapper(self.database, w)
+		try self.ReplaceRoleRelations(patch.roleId, "DeleteRoleMenus", "InsertRoleMenu", "menu_id", patch.menuIds)
+		try self.ReplaceRoleRelations(patch.roleId, "DeleteRoleDepts", "InsertRoleDept", "dept_id", patch.deptIds)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun UpdateRoleDataScope(self, roleId: I64, dataScope: String, deptIds: List[I64]) -> Bool ! sprout.AppError {
+		let w = orm.QueryWrapper.New("sys_role").EqInt("role_id", roleId).EqText("del_flag", "0").SetText("data_scope", dataScope)
+		let res = try ExecUpdateWrapper(self.database, w)
+		try self.ReplaceRoleRelations(roleId, "DeleteRoleDepts", "InsertRoleDept", "dept_id", deptIds)
+		.Ok(res.rowsAffected > 0)
+	}
+
+	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! sprout.AppError {
+		if roleId == 1 {
+			return .Err(sprout.AppError.Forbidden("cannot disable super administrator role"))
+		}
+		let w = orm.QueryWrapper.New("sys_role").SetText("status", status).EqInt("role_id", roleId).EqText("del_flag", "0")
+		let res = try ExecUpdateWrapper(self.database, w)
+		if res.rowsAffected == 0 {
+			return .Err(sprout.AppError.NotFound("role not found"))
+		}
+		.Ok(.())
+	}
+
+	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ContainsI64(ids, 1) {
+			return .Err(sprout.AppError.Forbidden("cannot delete super administrator role"))
+		}
+		if ids.Len() == 0 { return .Ok(.()) }
+		let w = orm.QueryWrapper.New("sys_role").SetText("del_flag", "2").InInts("role_id", ids)
+		_ = try ExecUpdateWrapper(self.database, w)
+		.Ok(.())
+	}
+}
