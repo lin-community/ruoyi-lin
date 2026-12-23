@@ -1,0 +1,296 @@
+//! Unit tests for W2-4 V1.2 integrations: real `sysinfo.CollectSnapshot()` monitoring
+//! and optional `"LKRG"` `keyring.EncryptedFileKeyring` secret loading + `Lock()` zeroization.
+
+@file:When(BuildTarget.IS_TEST)
+
+import keyring
+import ruoyi_backend.modules
+import sysinfo
+import web_kit
+import std.fs
+import std.json
+import std.os
+import std.path
+import std.testing
+
+fun UniqueKeyringTestDir(t: ^testing.Test, tag: String) -> String {
+	// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-076
+	let dir = path.Path.New(t.TempDir()).Join("ruoyi-krg-" + tag).AsString()
+	match fs.EnsureDir(dir) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("EnsureDir failed: " + e.ToString())
+	}
+	dir
+}
+
+fun FastTestKdf() -> keyring.VaultKdfParams {
+	keyring.VaultKdfParams{ memoryKiB: 64u32; iterations: 2u32; parallelism: 1u32 }
+}
+
+fun JObjField(m: Map[String, json.JsonValue], key: String) -> Map[String, json.JsonValue] {
+	match m.Get(key) {
+		.Some(.Obj(sub)) => sub
+		_ => Map[String, json.JsonValue].New()
+	}
+}
+
+fun JFieldFloat(m: Map[String, json.JsonValue], key: String) -> F64 {
+	match m.Get(key) {
+		.Some(.Float(v)) => v
+		.Some(.Int(i)) => i as F64
+		_ => -1.0
+	}
+}
+
+@Test
+fun TestMonitorServerUsesRealSysinfoSnapshot(t: ^testing.Test) {
+	let cfg = TestCfg(t.TempDir(), false, false)
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let admin = web_kit.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+	let resp = admin.Send(MakeJsonReq("GET", "/monitor/server", "", ""))
+	t.Equal(resp.status, 200, "GET /monitor/server must return 200")
+
+	let root = ParseJsonObj(t, resp.Text())
+	let data = JObjField(root, "data")
+	let cpu = JObjField(data, "cpu")
+	let mem = JObjField(data, "mem")
+	let jvm = JObjField(data, "jvm")
+	let sys = JObjField(data, "sys")
+	let proc = JObjField(data, "process")
+	let lin = JObjField(data, "lin")
+
+	// Verify 100% RuoYi-Vue v3.9.2 contract keys exist
+	t.Assert(cpu.Has("cpuNum") && cpu.Has("total") && cpu.Has("sys") && cpu.Has("used") && cpu.Has("wait") && cpu.Has("free"), "cpu contract keys")
+	t.Assert(mem.Has("total") && mem.Has("used") && mem.Has("free") && mem.Has("usage"), "mem contract keys")
+	t.Assert(jvm.Has("name") && jvm.Has("version") && jvm.Has("runTime"), "jvm contract keys")
+	t.Assert(sys.Has("computerName") && sys.Has("computerIp") && sys.Has("osName") && sys.Has("osArch") && sys.Has("userDir"), "sys contract keys")
+	t.Assert(data.Has("sysFiles") && data.Has("lin"), "sysFiles and lin keys")
+	t.Assert(proc.Has("pid") && proc.Has("rssBytes") && proc.Has("threads"), "process sysinfo keys")
+
+	// Verify real sysinfo host identity replaced static placeholders
+	t.Equal(JFieldStr(sys, "osName"), os.HostOs(), "sys.osName must match real HostOs()")
+	t.Equal(JFieldStr(sys, "osArch"), os.HostArch(), "sys.osArch must match real HostArch()")
+	t.Assert(JFieldStr(sys, "computerName") != "ruoyi-lin-node", "fake computerName placeholder removed")
+	t.Assert(JFieldStr(sys, "osName") != "Pure-Lin Native", "fake osName placeholder removed")
+	t.Assert(JFieldStr(sys, "userDir").Len() > 0, "sys.userDir populated")
+	t.Assert(JFieldStr(lin, "runtime").Contains("sysinfo"), "lin.runtime documents sysinfo integration")
+
+	// Verify deterministic populated snapshot projection + empty snapshot zero-division safety
+	let fakeSnap = sysinfo.SystemSnapshot{
+		host: sysinfo.HostInfo{
+			os: "linux"
+			arch: "x86_64"
+			hostname: "prod-node-01"
+			uptimeSec: 86400
+		}
+		cpu: sysinfo.CpuInfo{
+			logicalCores: 8
+			modelName: "Lin Test CPU"
+			loadAvg1m: 1.25
+			loadAvg5m: 0.75
+			loadAvg15m: 0.5
+		}
+		memory: sysinfo.MemoryInfo{
+			totalBytes: 17179869184
+			availableBytes: 12884901888
+			usedBytes: 4294967296
+			swapTotalBytes: 2147483648
+			swapFreeBytes: 2147483648
+		}
+		process: sysinfo.ProcessInfo{
+			pid: 4242
+			name: "ruoyi-lin"
+			rssBytes: 20971520
+			threads: 6
+		}
+	}
+	let projected = match modules.BuildServerSnapshotJson(rt.state, fakeSnap) {
+		.Obj(m) => m
+		_ => {
+			t.Assert(false, "projected snapshot must be JSON object")
+			return
+		}
+	}
+	let pCpu = JObjField(projected, "cpu")
+	let pMem = JObjField(projected, "mem")
+	let pSys = JObjField(projected, "sys")
+	let pProc = JObjField(projected, "process")
+	let pLin = JObjField(projected, "lin")
+	t.Equal(JFieldInt(pCpu, "cpuNum"), 8, "cpuNum from snapshot")
+	t.Equal(JFieldStr(pCpu, "modelName"), "Lin Test CPU", "modelName from snapshot")
+	t.Equal(JFieldFloat(pCpu, "loadAvg1m"), 1.25, "loadAvg1m from snapshot")
+	t.Equal(JFieldFloat(pMem, "total"), 16.0, "mem.total in GB")
+	t.Equal(JFieldFloat(pMem, "used"), 4.0, "mem.used in GB")
+	t.Equal(JFieldFloat(pMem, "usage"), 25.0, "mem.usage percent")
+	t.Equal(JFieldFloat(pMem, "rssMb"), 20.0, "mem.rssMb")
+	t.Equal(JFieldInt(pMem, "swapTotalBytes"), 2147483648, "swapTotalBytes preserved")
+	t.Equal(JFieldStr(pSys, "computerName"), "prod-node-01", "hostname from snapshot")
+	t.Equal(JFieldInt(pSys, "hostUptimeSec"), 86400, "hostUptimeSec from snapshot")
+	t.Equal(JFieldInt(pProc, "pid"), 4242, "process pid")
+	t.Equal(JFieldInt(pProc, "threads"), 6, "process threads")
+	t.Equal(JFieldFloat(pLin, "memoryMb"), 20.0, "lin.memoryMb matches real RSS")
+
+	let emptyProjected = match modules.BuildServerSnapshotJson(rt.state, sysinfo.SystemSnapshot.Empty()) {
+		.Obj(m) => m
+		_ => {
+			t.Assert(false, "empty projected snapshot must be JSON object")
+			return
+		}
+	}
+	t.Equal(JFieldFloat(JObjField(emptyProjected, "mem"), "usage"), 0.0, "empty snapshot avoids div-by-zero")
+	t.Equal(JFieldInt(JObjField(emptyProjected, "cpu"), "cpuNum"), 0, "empty snapshot cpuNum is 0")
+}
+
+@Test
+fun TestKeyringLoaderRoundTripLockWrongPasswordAndUnsetFallback(t: ^testing.Test) {
+	// 1. Unset env vars preserve existing config and Prod Fail-Closed behavior
+	var prodCfg = RuoyiConfig.Default()
+	prodCfg.env = .Prod
+	prodCfg.jwtSecret = ""
+	let untouched = match ApplyKeyringFromVars(prodCfg, .None, .None) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Assert(false, "unset keyring vars must pass through: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(untouched.jwtSecret, "", "unset keyring preserves empty prod jwtSecret")
+	match BootstrapRuoyi(untouched) {
+		.Ok(_) => t.Assert(false, "prod without JWT secret must still fail-closed")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.SecurityPolicyViolation, "unset keyring preserves Fail-Closed")
+	}
+
+	// Half-configured env vars fail closed
+	match ApplyKeyringFromVars(prodCfg, .Some("/nonexistent/vault.lkrg"), .None) {
+		.Ok(_) => t.Assert(false, "path without password must fail closed")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.SecurityPolicyViolation, "half-set path rejected")
+	}
+	match ApplyKeyringFromVars(prodCfg, .None, .Some("secret-pass")) {
+		.Ok(_) => t.Assert(false, "password without path must fail closed")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.SecurityPolicyViolation, "half-set pass rejected")
+	}
+
+	// Missing vault file fails closed and does NOT create an empty vault
+	let dir = UniqueKeyringTestDir(t, "loader")
+	let missingPath = path.Path.New(dir).Join("does-not-exist.lkrg").AsString()
+	match LoadSecretsFromKeyring(prodCfg, missingPath, "master-pw") {
+		.Ok(_) => t.Assert(false, "missing vault must fail closed")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.SecurityPolicyViolation, "missing vault rejected")
+	}
+	t.Assert(!fs.Exists(missingPath), "loader must never silently create a missing vault file")
+
+	// 2. Create real LKRG vault in unique subdir under t.TempDir()
+	let vaultPath = path.Path.New(dir).Join("ruoyi.lkrg").AsString()
+	let masterPw = "vault-master-password-2026"
+	let vaultJwt = "prod-vault-jwt-secret-0123456789abcdef0123456789"
+	let vaultMysql = "ruoyi:pw@tcp(127.0.0.1:3306)/ruoyi?tls=preferred"
+	let vaultPg = "postgres://ruoyi:pw@127.0.0.1:5432/ruoyi?sslmode=require"
+	let vaultRedis = "redis-strong-secret-token"
+
+	let vCreate = match keyring.EncryptedFileKeyring.OpenWithParams(vaultPath, masterPw, keyring.KeyringLimits.Default(), FastTestKdf()) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Assert(false, "vault create failed: " + e.ToString())
+			return
+		}
+	}
+	match vCreate.Set(KEYRING_SERVICE_DEFAULT, KEYRING_ACC_JWT_SECRET, vaultJwt) {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "set jwt failed: " + e.ToString())
+	}
+	match vCreate.Set(KEYRING_SERVICE_DEFAULT, KEYRING_ACC_MYSQL_DSN, vaultMysql) {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "set mysql failed: " + e.ToString())
+	}
+	match vCreate.Set(KEYRING_SERVICE_DEFAULT, KEYRING_ACC_POSTGRES_URL, vaultPg) {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "set postgres failed: " + e.ToString())
+	}
+	match vCreate.Set(KEYRING_SERVICE_DEFAULT, KEYRING_ACC_REDIS_PASSWORD, vaultRedis) {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "set redis failed: " + e.ToString())
+	}
+
+	// Verify LKRG magic header on disk and zero plaintext secret leak
+	let raw = match fs.ReadBytes(vaultPath) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Assert(false, "read vault bytes failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(String.FromBytes(raw.AsSlice()[0..4]), "LKRG", "vault header must be LKRG")
+	t.Assert(!String.FromBytes(raw.AsSlice()).Contains(vaultJwt), "plaintext JWT secret must not appear on disk")
+
+	// 3. LoadSecretsFromVaultHandle loads secrets AND unconditionally calls Lock()
+	let loadedHandle = match LoadSecretsFromVaultHandle(prodCfg, vCreate) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Assert(false, "LoadSecretsFromVaultHandle failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(vCreate.IsLocked(), "vault must be locked/zeroized after loading secrets")
+	t.Equal(loadedHandle.jwtSecret, vaultJwt, "jwtSecret loaded from handle")
+	t.Equal(loadedHandle.mysqlDsn, vaultMysql, "mysqlDsn loaded from handle")
+	t.Equal(loadedHandle.postgresUrl, vaultPg, "postgresUrl loaded from handle")
+	t.Equal(loadedHandle.redisPassword, vaultRedis, "redisPassword loaded from handle")
+
+	// 4. Reopen via LoadSecretsFromKeyring (honors header KDF params)
+	let loaded = match LoadSecretsFromKeyring(prodCfg, vaultPath, masterPw) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Assert(false, "LoadSecretsFromKeyring failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(loaded.jwtSecret, vaultJwt, "jwtSecret loaded from reopened vault")
+	t.Equal(loaded.mysqlDsn, vaultMysql, "mysqlDsn loaded from reopened vault")
+	t.Equal(loaded.postgresUrl, vaultPg, "postgresUrl loaded from reopened vault")
+	t.Equal(loaded.redisPassword, vaultRedis, "redisPassword loaded from reopened vault")
+
+	// 5. Partial vault preserves unset fields
+	let partialPath = path.Path.New(dir).Join("partial.lkrg").AsString()
+	let vPartial = match keyring.EncryptedFileKeyring.OpenWithParams(partialPath, masterPw, keyring.KeyringLimits.Default(), FastTestKdf()) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Assert(false, "partial vault create failed: " + e.ToString())
+			return
+		}
+	}
+	match vPartial.Set(KEYRING_SERVICE_DEFAULT, KEYRING_ACC_JWT_SECRET, vaultJwt) {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "partial set failed: " + e.ToString())
+	}
+	vPartial.Lock()
+	var baseCfg = prodCfg
+	baseCfg.mysqlDsn = "existing-env-dsn"
+	let partialLoaded = match LoadSecretsFromKeyring(baseCfg, partialPath, masterPw) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Assert(false, "partial LoadSecretsFromKeyring failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(partialLoaded.jwtSecret, vaultJwt, "partial vault overrides JWT_SECRET")
+	t.Equal(partialLoaded.mysqlDsn, "existing-env-dsn", "partial vault preserves unset MYSQL_DSN")
+
+	// 6. Wrong password rejected cleanly with zero leakage
+	let wrongPw = "definitely-wrong-password"
+	match LoadSecretsFromKeyring(prodCfg, vaultPath, wrongPw) {
+		.Ok(_) => t.Assert(false, "wrong password must be rejected")
+		.Err(e) => {
+			t.Equal(e.kind, web_kit.AppErrorKind.SecurityPolicyViolation, "wrong password -> SecurityPolicyViolation")
+			let msg = e.ToString()
+			t.Assert(!msg.Contains(wrongPw), "error must not leak wrong password")
+			t.Assert(!msg.Contains(masterPw), "error must not leak master password")
+			t.Assert(!msg.Contains(vaultJwt), "error must not leak JWT secret")
+		}
+	}
+}

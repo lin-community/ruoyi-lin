@@ -26,3 +26,5 @@ auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.1.0" }
 json_schema = { pkg = "lin-community/json-schema", version = ">=0.1.0" }
 "lin-community/openapi" = ">=0.1.0"
 "lin-community/ulid" = ">=0.1.8"
+"lin-community/sysinfo" = ">=0.1.0"
+"lin-community/keyring" = ">=0.1.0"

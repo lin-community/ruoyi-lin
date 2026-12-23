@@ -167,6 +167,10 @@ docker compose --profile postgres up -d
    export RUOYI_REDIS_ADDR="127.0.0.1:6379"
    export RUOYI_JWT_SECRET="<至少32字节高熵随机密钥>"
    export RUOYI_STATIC_DIR="./frontend/dist"
+   # 可选：从 "LKRG" 加密密钥库加载 JWT_SECRET / MYSQL_DSN / POSTGRES_URL / REDIS_PASSWORD
+   # （读取后立即 Lock() 清零内存密钥；未设置时保持原有环境变量 Fail-Closed 行为）
+   # export RUOYI_KEYRING_PATH="/etc/ruoyi-lin/secrets.lkrg"
+   # export RUOYI_KEYRING_PASS="<主口令>"
    ./ruoyi-lin-server
    ```
    全部 14 个模块统一经由 `RuoyiStore` → `SqlStore` 执行 CRUD，底层复用 [`lin-community/db`](https://github.com/lin-community/db) 与 [`lin-community/orm`](https://github.com/lin-community/orm)（`QueryWrapper`、`PageRequest`、`ParseSqlQueries` / `CompileSqlQuery`，零原始 SQL 字符串拼接）。
@@ -178,7 +182,7 @@ docker compose --profile postgres up -d
 
 - 彻底告别 2018 老土蓝后台皮肤，采用现代极简 SaaS 蓝青主色（`#0EA5E9` → `#06B6D4`）、`10px` 柔和卡片、`tabular-nums` 等宽指标数字与可折叠清爽侧边栏。
 - 一键切换**亮色（`EditorialLight`）/ 暗色（`MidnightDark`）**模式，偏好自动持久化于 **`localStorage['lin-doc-theme']`**。
-- 仪表盘首页实时展示 Lin 进程内存、协程/运行时长、QPS 与缓存命中率（直连 `GET /monitor/server` 与 `GET /monitor/cache`）。
+- 仪表盘首页实时展示主机、CPU、内存、进程 RSS/线程数、运行时长、QPS 与缓存命中率（`GET /monitor/server` 已接入 [`lin-community/sysinfo`](https://github.com/lin-community/sysinfo)，Linux 读取真实 `/proc/*`，macOS/Windows 零子进程结构化降级为 `0`）。
 - 后端接口严格遵循 `ErrorEnvelopeStyle.RuoYi`，可零改动直连原版 RuoYi-Vue v3.9.2（Vue 2）前端。
 
 ---

@@ -3,8 +3,128 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
+import sysinfo
 import web_kit
 import std.json
+import std.os
+
+fun Round2(v: F64) -> F64 {
+	let scaled = v * 100.0
+	let rounded = if scaled >= 0.0 { (scaled + 0.5) as I64 } else { (scaled - 0.5) as I64 }
+	rounded as F64 / 100.0
+}
+
+fun BytesToGb(bytes: I64) -> F64 {
+	if bytes <= 0 { return 0.0 }
+	Round2(bytes as F64 / 1073741824.0)
+}
+
+fun BytesToMb(bytes: I64) -> F64 {
+	if bytes <= 0 { return 0.0 }
+	Round2(bytes as F64 / 1048576.0)
+}
+
+/// Builds the `/monitor/server` RuoYi-Vue v3.9.2 JSON payload from a `sysinfo.SystemSnapshot`.
+///
+/// Linux populates full `/proc/*` metrics; macOS/Windows honestly degrade unavailable counters to `0`
+/// without crashes or subprocesses.
+pub fun BuildServerSnapshotJson(st: ^AppState, sysSnap: sysinfo.SystemSnapshot) -> json.JsonValue {
+	let snap = (*st).metrics.Snapshot()
+	let cm = (*st).cacheSvc.Metrics()
+
+	let memTotalGb = BytesToGb(sysSnap.memory.totalBytes)
+	let memUsedGb = BytesToGb(sysSnap.memory.usedBytes)
+	let memFreeGb = BytesToGb(sysSnap.memory.availableBytes)
+	let memUsagePct = if sysSnap.memory.totalBytes > 0 { Round2(sysSnap.memory.usedBytes as F64 * 100.0 / sysSnap.memory.totalBytes as F64) } else { 0.0 }
+
+	let rssMb = BytesToMb(sysSnap.process.rssBytes)
+	let memTotalMb = BytesToMb(sysSnap.memory.totalBytes)
+	let memFreeMb = BytesToMb(sysSnap.memory.availableBytes)
+	let procMemPct = if sysSnap.memory.totalBytes > 0 { Round2(sysSnap.process.rssBytes as F64 * 100.0 / sysSnap.memory.totalBytes as F64) } else { 0.0 }
+	let userDir = match os.Cwd() {
+		.Ok(d) => d
+		.Err(_) => "."
+	}
+
+	let cpu: Map[String, json.JsonValue] = [:]
+	cpu.Set("cpuNum", db.JInt(sysSnap.cpu.logicalCores))
+	cpu.Set("total", db.JFloat(0.0))
+	cpu.Set("sys", db.JFloat(0.0))
+	cpu.Set("used", db.JFloat(0.0))
+	cpu.Set("wait", db.JFloat(0.0))
+	cpu.Set("free", db.JFloat(0.0))
+	cpu.Set("modelName", db.JStr(sysSnap.cpu.modelName))
+	cpu.Set("loadAvg1m", db.JFloat(sysSnap.cpu.loadAvg1m))
+	cpu.Set("loadAvg5m", db.JFloat(sysSnap.cpu.loadAvg5m))
+	cpu.Set("loadAvg15m", db.JFloat(sysSnap.cpu.loadAvg15m))
+
+	let mem: Map[String, json.JsonValue] = [:]
+	mem.Set("total", db.JFloat(memTotalGb))
+	mem.Set("used", db.JFloat(memUsedGb))
+	mem.Set("free", db.JFloat(memFreeGb))
+	mem.Set("usage", db.JFloat(memUsagePct))
+	mem.Set("rssMb", db.JFloat(rssMb))
+	mem.Set("totalBytes", db.JInt(sysSnap.memory.totalBytes))
+	mem.Set("availableBytes", db.JInt(sysSnap.memory.availableBytes))
+	mem.Set("usedBytes", db.JInt(sysSnap.memory.usedBytes))
+	mem.Set("swapTotalBytes", db.JInt(sysSnap.memory.swapTotalBytes))
+	mem.Set("swapFreeBytes", db.JInt(sysSnap.memory.swapFreeBytes))
+
+	let jvm: Map[String, json.JsonValue] = [:]
+	jvm.Set("name", db.JStr("Lin Native Runtime (0.20.2)"))
+	jvm.Set("version", db.JStr("0.20.2"))
+	jvm.Set("total", db.JFloat(rssMb))
+	jvm.Set("max", db.JFloat(memTotalMb))
+	jvm.Set("free", db.JFloat(memFreeMb))
+	jvm.Set("used", db.JFloat(rssMb))
+	jvm.Set("usage", db.JFloat(procMemPct))
+	jvm.Set("runTime", db.JStr(snap.uptimeSec.ToString() + "s"))
+
+	let sys: Map[String, json.JsonValue] = [:]
+	sys.Set("computerName", db.JStr(sysSnap.host.hostname))
+	sys.Set("computerIp", db.JStr("127.0.0.1"))
+	sys.Set("osName", db.JStr(sysSnap.host.os))
+	sys.Set("osArch", db.JStr(sysSnap.host.arch))
+	sys.Set("userDir", db.JStr(userDir))
+	sys.Set("hostUptimeSec", db.JInt(sysSnap.host.uptimeSec))
+
+	let proc: Map[String, json.JsonValue] = [:]
+	proc.Set("pid", db.JInt(sysSnap.process.pid))
+	proc.Set("name", db.JStr(sysSnap.process.name))
+	proc.Set("rssBytes", db.JInt(sysSnap.process.rssBytes))
+	proc.Set("threads", db.JInt(sysSnap.process.threads))
+
+	let lin: Map[String, json.JsonValue] = [:]
+	lin.Set("runtime", db.JStr("Lin 0.20.2 + web-kit 0.1.0 + Grove 0.3.3 + sysinfo 0.1.0"))
+	lin.Set("uptimeSec", db.JInt(snap.uptimeSec))
+	lin.Set("hostUptimeSec", db.JInt(sysSnap.host.uptimeSec))
+	lin.Set("memoryMb", db.JFloat(rssMb))
+	lin.Set("pid", db.JInt(sysSnap.process.pid))
+	lin.Set("threads", db.JInt(sysSnap.process.threads))
+	lin.Set("goroutines", db.JInt(sysSnap.process.threads))
+	lin.Set("loadAvg1m", db.JFloat(sysSnap.cpu.loadAvg1m))
+	lin.Set("loadAvg5m", db.JFloat(sysSnap.cpu.loadAvg5m))
+	lin.Set("loadAvg15m", db.JFloat(sysSnap.cpu.loadAvg15m))
+	lin.Set("requestsTotal", db.JInt(snap.totalRequests))
+	lin.Set("qps", db.JFloat(snap.qps))
+	lin.Set("cacheMode", db.JStr((*st).cacheModeName))
+	lin.Set("storeMode", db.JStr((*st).storeModeName))
+	lin.Set("cacheHits", db.JInt(cm.hits))
+	lin.Set("cacheMisses", db.JInt(cm.misses))
+	lin.Set("cacheHitRate", db.JFloat(cm.hitRate))
+	lin.Set("cacheEntries", db.JInt(cm.len))
+	lin.Set("demoMode", db.JBool((*st).demoMode))
+
+	let data: Map[String, json.JsonValue] = [:]
+	data.Set("cpu", db.JObj(cpu))
+	data.Set("mem", db.JObj(mem))
+	data.Set("jvm", db.JObj(jvm))
+	data.Set("sys", db.JObj(sys))
+	data.Set("process", db.JObj(proc))
+	data.Set("sysFiles", db.JArr([]))
+	data.Set("lin", db.JObj(lin))
+	db.JObj(data)
+}
 
 fun CacheNamespaceEntry(cacheName: String, remark: String) -> json.JsonValue {
 	let m: Map[String, json.JsonValue] = [:]
@@ -26,63 +146,8 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> web_kit.RouteModule {
 		auth: .RequirePerms(["monitor:server:list"])
 	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
-		let snap = (*st).metrics.Snapshot()
-		let cm = (*st).cacheSvc.Metrics()
-
-		let cpu: Map[String, json.JsonValue] = [:]
-		cpu.Set("cpuNum", db.JInt(4))
-		cpu.Set("total", db.JFloat(100.0))
-		cpu.Set("sys", db.JFloat(1.5))
-		cpu.Set("used", db.JFloat(3.2))
-		cpu.Set("wait", db.JFloat(0.0))
-		cpu.Set("free", db.JFloat(95.3))
-
-		let mem: Map[String, json.JsonValue] = [:]
-		mem.Set("total", db.JFloat(16.0))
-		mem.Set("used", db.JFloat(0.024))
-		mem.Set("free", db.JFloat(15.976))
-		mem.Set("usage", db.JFloat(0.15))
-
-		let jvm: Map[String, json.JsonValue] = [:]
-		jvm.Set("name", db.JStr("Lin Native Runtime (0.20.2)"))
-		jvm.Set("version", db.JStr("0.20.2"))
-		jvm.Set("total", db.JFloat(24.0))
-		jvm.Set("max", db.JFloat(512.0))
-		jvm.Set("free", db.JFloat(14.5))
-		jvm.Set("used", db.JFloat(9.5))
-		jvm.Set("usage", db.JFloat(39.5))
-		jvm.Set("runTime", db.JStr(snap.uptimeSec.ToString() + "s"))
-
-		let sys: Map[String, json.JsonValue] = [:]
-		sys.Set("computerName", db.JStr("ruoyi-lin-node"))
-		sys.Set("computerIp", db.JStr("127.0.0.1"))
-		sys.Set("osName", db.JStr("Pure-Lin Native"))
-		sys.Set("osArch", db.JStr("native"))
-		sys.Set("userDir", db.JStr("/ruoyi-lin"))
-
-		let lin: Map[String, json.JsonValue] = [:]
-		lin.Set("runtime", db.JStr("Lin 0.20.2 + web-kit 0.1.0 + Grove 0.3.2"))
-		lin.Set("uptimeSec", db.JInt(snap.uptimeSec))
-		lin.Set("memoryMb", db.JFloat(9.5))
-		lin.Set("goroutines", db.JInt(6))
-		lin.Set("requestsTotal", db.JInt(snap.totalRequests))
-		lin.Set("qps", db.JFloat(snap.qps))
-		lin.Set("cacheMode", db.JStr((*st).cacheModeName))
-		lin.Set("storeMode", db.JStr((*st).storeModeName))
-		lin.Set("cacheHits", db.JInt(cm.hits))
-		lin.Set("cacheMisses", db.JInt(cm.misses))
-		lin.Set("cacheHitRate", db.JFloat(cm.hitRate))
-		lin.Set("cacheEntries", db.JInt(cm.len))
-		lin.Set("demoMode", db.JBool((*st).demoMode))
-
-		let data: Map[String, json.JsonValue] = [:]
-		data.Set("cpu", db.JObj(cpu))
-		data.Set("mem", db.JObj(mem))
-		data.Set("jvm", db.JObj(jvm))
-		data.Set("sys", db.JObj(sys))
-		data.Set("sysFiles", db.JArr([]))
-		data.Set("lin", db.JObj(lin))
-		OkData(ctx, db.JObj(data))
+		let sysSnap = sysinfo.CollectSnapshot()
+		OkData(ctx, BuildServerSnapshotJson(st, sysSnap))
 		.Ok(.())
 	})
 

@@ -58,7 +58,7 @@ registry = "https://linlang-dev.github.io/packages"
 [[package]]
 name = "crypto"
 git = "https://github.com/lin-community/crypto.git"
-requested = "version:>=0.1.7"
+requested = "version:>=0.1.8"
 rev = "5f1a6a02b6092bf16b6902f4acfa83a2fd2bad81"
 pkg = "lin-community/crypto"
 version = "0.1.8"
@@ -104,9 +104,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "grove"
 git = "https://github.com/lin-community/grove.git"
 requested = "version:>=0.3.2"
-rev = "2a79601670201fb50847585e89a37f0ec78b69ba"
+rev = "2812094ec3087fedf11c8ec0437991d508c1e3ba"
 pkg = "lin-community/grove"
-version = "0.3.2"
+version = "0.3.3"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -152,6 +152,15 @@ requested = "version:>=0.2.0"
 rev = "56f46b0d5451cf9bef8d338335bc53432fc1a7ae"
 pkg = "lin-community/jwt"
 version = "0.2.0"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "keyring"
+git = "https://github.com/lin-community/keyring.git"
+requested = "version:>=0.1.0"
+rev = "bbc67e45a10e54756bd30b1ac15fd45479b7b979"
+pkg = "lin-community/keyring"
+version = "0.1.0"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -268,6 +277,15 @@ git = "https://github.com/lin-community/sql-builder.git"
 requested = "version:>=0.1.0"
 rev = "abcdfaef382a6088e8a1f1b5cfd16429d03c9233"
 pkg = "lin-community/sql-builder"
+version = "0.1.0"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "sysinfo"
+git = "https://github.com/lin-community/sysinfo.git"
+requested = "version:>=0.1.0"
+rev = "3c5b94dfe3ade34dd5f890a03f2c95c4aa02556f"
+pkg = "lin-community/sysinfo"
 version = "0.1.0"
 registry = "https://linlang-dev.github.io/packages"
 

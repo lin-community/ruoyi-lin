@@ -1,0 +1,107 @@
+//! Optional encrypted `"LKRG"` keyring secret loader (`lin-community/keyring`).
+//!
+//! When `RUOYI_KEYRING_PATH` and `RUOYI_KEYRING_PASS` are configured, loads
+//! production secrets (`JWT_SECRET`, `MYSQL_DSN`, `POSTGRES_URL`,
+//! `REDIS_PASSWORD`) from the Argon2id + AES-256-GCM encrypted vault and calls
+//! `Lock()` immediately afterwards to zeroize the derived key in memory.
+//! When neither variable is set, preserves existing environment-variable
+//! Fail-Closed behavior untouched.
+
+import keyring
+import web_kit
+import std.fs
+import std.os
+import std.strings
+
+/// Keyring service namespace used by RuoYi-Lin vaults.
+pub const KEYRING_SERVICE_DEFAULT: String = "ruoyi-lin"
+/// Keyring account storing `RuoyiConfig.jwtSecret`.
+pub const KEYRING_ACC_JWT_SECRET: String = "JWT_SECRET"
+/// Keyring account storing `RuoyiConfig.mysqlDsn`.
+pub const KEYRING_ACC_MYSQL_DSN: String = "MYSQL_DSN"
+/// Keyring account storing `RuoyiConfig.postgresUrl`.
+pub const KEYRING_ACC_POSTGRES_URL: String = "POSTGRES_URL"
+/// Keyring account storing `RuoyiConfig.redisPassword`.
+pub const KEYRING_ACC_REDIS_PASSWORD: String = "REDIS_PASSWORD"
+
+fun ReadOptionalVaultSecret(vault: keyring.EncryptedFileKeyring, account: String, current: String) -> String ! web_kit.AppError {
+	match vault.Get(KEYRING_SERVICE_DEFAULT, account) {
+		.Ok(val) => {
+			let trimmed = val.Trim()
+			if trimmed.Len() > 0 {
+				.Ok(trimmed)
+			} else {
+				.Ok(current)
+			}
+		}
+		.Err(e) => {
+			if e.kind == .NotFound { return .Ok(current) }
+			.Err(web_kit.AppError.SecurityPolicyViolation("keyring read failed for " + account + " (" + e.kind.Name() + ")"))
+		}
+	}
+}
+
+/// Loads optional secrets from an open `EncryptedFileKeyring` handle into `cfg`
+/// and unconditionally calls `vault.Lock()` before returning to zeroize key memory.
+pub fun LoadSecretsFromVaultHandle(cfg: RuoyiConfig, vault: keyring.EncryptedFileKeyring) -> RuoyiConfig ! web_kit.AppError {
+	defer {
+		vault.Lock()
+	}
+	var out = cfg
+	out.jwtSecret = try ReadOptionalVaultSecret(vault, KEYRING_ACC_JWT_SECRET, out.jwtSecret)
+	out.mysqlDsn = try ReadOptionalVaultSecret(vault, KEYRING_ACC_MYSQL_DSN, out.mysqlDsn)
+	out.postgresUrl = try ReadOptionalVaultSecret(vault, KEYRING_ACC_POSTGRES_URL, out.postgresUrl)
+	out.redisPassword = try ReadOptionalVaultSecret(vault, KEYRING_ACC_REDIS_PASSWORD, out.redisPassword)
+	.Ok(out)
+}
+
+/// Opens an existing `"LKRG"` encrypted vault at `vaultPath` with `masterPassword`,
+/// overlays any present RuoYi secrets onto `cfg`, and locks/zeroizes the vault handle.
+///
+/// Fails closed without creating a new vault if `vaultPath` does not exist or is a directory.
+pub fun LoadSecretsFromKeyring(cfg: RuoyiConfig, vaultPath: String, masterPassword: String) -> RuoyiConfig ! web_kit.AppError {
+	let pathTrimmed = vaultPath.Trim()
+	if pathTrimmed.Len() == 0 || masterPassword.Len() == 0 {
+		return .Err(web_kit.AppError.SecurityPolicyViolation("RUOYI_KEYRING_PATH and RUOYI_KEYRING_PASS must both be set"))
+	}
+	match fs.Stat(pathTrimmed) {
+		.Ok(meta) => {
+			if meta.isDir {
+				return .Err(web_kit.AppError.SecurityPolicyViolation("RUOYI_KEYRING_PATH must point to a vault file, not a directory"))
+			}
+		}
+		.Err(_) => {
+			return .Err(web_kit.AppError.SecurityPolicyViolation("keyring vault file not found or inaccessible"))
+		}
+	}
+	let vault = match keyring.EncryptedFileKeyring.Open(pathTrimmed, masterPassword, keyring.KeyringLimits.Default()) {
+		.Ok(v) => v
+		.Err(e) => {
+			return .Err(web_kit.AppError.SecurityPolicyViolation("failed to unlock keyring vault (" + e.kind.Name() + ")"))
+		}
+	}
+	LoadSecretsFromVaultHandle(cfg, vault)
+}
+
+/// Pure env-value dispatcher: leaves `cfg` unchanged when both vars are unset/empty,
+/// fails closed when only one is set, and loads vault secrets when both are present.
+pub fun ApplyKeyringFromVars(cfg: RuoyiConfig, vaultPathOpt: ?String, masterPassOpt: ?String) -> RuoyiConfig ! web_kit.AppError {
+	let pathVal = match vaultPathOpt {
+		.Some(v) => v.Trim()
+		.None => ""
+	}
+	let passVal = match masterPassOpt {
+		.Some(v) => v
+		.None => ""
+	}
+	if pathVal.Len() == 0 && passVal.Trim().Len() == 0 { return .Ok(cfg) }
+	if pathVal.Len() == 0 || passVal.Len() == 0 {
+		return .Err(web_kit.AppError.SecurityPolicyViolation("RUOYI_KEYRING_PATH and RUOYI_KEYRING_PASS must both be set"))
+	}
+	LoadSecretsFromKeyring(cfg, pathVal, passVal)
+}
+
+/// Applies optional keyring secrets using `RUOYI_KEYRING_PATH` and `RUOYI_KEYRING_PASS`.
+pub fun ApplyKeyringFromEnv(cfg: RuoyiConfig) -> RuoyiConfig ! web_kit.AppError {
+	ApplyKeyringFromVars(cfg, os.LookupEnv("RUOYI_KEYRING_PATH"), os.LookupEnv("RUOYI_KEYRING_PASS"))
+}

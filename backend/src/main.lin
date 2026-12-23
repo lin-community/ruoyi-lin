@@ -85,7 +85,13 @@ pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! web_kit.AppError {
 }
 
 pub fun Main() {
-	let cfg = RuoyiConfig.FromEnv()
+	let cfg = match ApplyKeyringFromEnv(RuoyiConfig.FromEnv()) {
+		.Ok(c) => c
+		.Err(e) => {
+			Println("ruoyi-lin keyring startup aborted (fail-closed): " + e.ToString())
+			return
+		}
+	}
 	let rt = match BootstrapRuoyi(cfg) {
 		.Ok(r) => r
 		.Err(e) => {

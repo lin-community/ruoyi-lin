@@ -167,6 +167,10 @@ docker compose --profile postgres up -d
    export RUOYI_REDIS_ADDR="127.0.0.1:6379"
    export RUOYI_JWT_SECRET="<at-least-32-random-bytes>"
    export RUOYI_STATIC_DIR="./frontend/dist"
+   # Optional: load JWT_SECRET / MYSQL_DSN / POSTGRES_URL / REDIS_PASSWORD from an encrypted LKRG vault
+   # (vault handle is locked/zeroized immediately after load; unset vars keep env Fail-Closed behavior)
+   # export RUOYI_KEYRING_PATH="/etc/ruoyi-lin/secrets.lkrg"
+   # export RUOYI_KEYRING_PASS="<master-passphrase>"
    ./ruoyi-lin-server
    ```
    All 14 modules route CRUD operations through `RuoyiStore` → `SqlStore`, powered by [`lin-community/db`](https://github.com/lin-community/db) and [`lin-community/orm`](https://github.com/lin-community/orm) (`QueryWrapper`, `PageRequest`, `ParseSqlQueries` / `CompileSqlQuery` with zero raw SQL string interpolation).
@@ -178,7 +182,7 @@ docker compose --profile postgres up -d
 
 - Replaces the legacy 2018 dark-blue RuoYi skin with a crisp SaaS aesthetic (`#0EA5E9` → `#06B6D4` primary accent, `10px` soft cards, `tabular-nums` metrics, collapsible sidebar).
 - Built-in **Light / Dark mode toggle** persisted in `localStorage['lin-doc-theme']` (`EditorialLight` `#F8FAFC`/`#FFFFFF` and `MidnightDark` `#0B1220`/`#0F172A`).
-- Dashboard home displays live Lin process telemetry (Memory, Goroutines/Uptime, QPS, Cache Hit Rate) from `GET /monitor/server` and `GET /monitor/cache`.
+- Dashboard home displays live host, CPU, memory, process RSS/threads, uptime, QPS, and cache hit rate from `GET /monitor/server` (backed by [`lin-community/sysinfo`](https://github.com/lin-community/sysinfo)) and `GET /monitor/cache`. On Linux `/proc/*` counters are populated directly; on macOS/Windows unavailable counters degrade cleanly to `0` with zero subprocesses.
 - Because all endpoints follow `ErrorEnvelopeStyle.RuoYi`, the backend can also be connected directly to an unmodified upstream RuoYi-Vue v3.9.2 (Vue 2) frontend.
 
 ---
