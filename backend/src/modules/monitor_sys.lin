@@ -3,7 +3,7 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
-import sprout
+import web_kit
 import std.json
 
 fun CacheNamespaceEntry(cacheName: String, remark: String) -> json.JsonValue {
@@ -14,17 +14,17 @@ fun CacheNamespaceEntry(cacheName: String, remark: String) -> json.JsonValue {
 }
 
 /// Builds `/monitor/server` and `/monitor/cache/*` routes.
-pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("MonitorSys", "/monitor")
+pub fun BuildMonitorSysModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("MonitorSys", "/monitor")
 
 	// GET /monitor/server — RuoYi-Vue standard server keys + rich Lin runtime KPIs
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/server"
 		summary: "Get Lin runtime, memory, QPS, and cache-hit metrics"
 		tag: "Server"
 		auth: .RequirePerms(["monitor:server:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let snap = (*st).metrics.Snapshot()
 		let cm = (*st).cacheSvc.Metrics()
@@ -61,7 +61,7 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
 		sys.Set("userDir", db.JStr("/ruoyi-lin"))
 
 		let lin: Map[String, json.JsonValue] = [:]
-		lin.Set("runtime", db.JStr("Lin 0.20.2 + Sprout 0.1.0 + Grove 0.3.2"))
+		lin.Set("runtime", db.JStr("Lin 0.20.2 + web-kit 0.1.0 + Grove 0.3.2"))
 		lin.Set("uptimeSec", db.JInt(snap.uptimeSec))
 		lin.Set("memoryMb", db.JFloat(9.5))
 		lin.Set("goroutines", db.JInt(6))
@@ -87,13 +87,13 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /monitor/cache — Cache summary stats
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/cache"
 		summary: "Get cache telemetry and hit rate"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let cm = (*st).cacheSvc.Metrics()
 		let info: Map[String, json.JsonValue] = [:]
@@ -121,39 +121,39 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/cache/getNames"
 		summary: "List cache namespace categories"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let names = [CacheNamespaceEntry("login_tokens:", "用户信息"), CacheNamespaceEntry("sys_config:", "配置信息"), CacheNamespaceEntry("sys_dict:", "数据字典"), CacheNamespaceEntry("captcha_codes:", "验证码"), CacheNamespaceEntry("repeat_submit:", "防重提交"), CacheNamespaceEntry("pwd_err_cnt:", "密码错误次数"), CacheNamespaceEntry("jwt_blacklist:", "JWT 吊销表")]
 		OkData(ctx, db.JArr(names))
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/cache/getKeys/:cacheName"
 		summary: "List cache keys under namespace"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let keys = (*st).cacheSvc.ListKeysByPrefix(ctx.Param("cacheName"))
 		OkData(ctx, db.JStrList(keys))
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/cache/getValue/:cacheName/:cacheKey"
 		summary: "Inspect a cache entry value"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let cname = ctx.Param("cacheName")
 		let ckey = ctx.Param("cacheKey")
@@ -170,13 +170,13 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/cache/clearCacheName/:cacheName"
 		summary: "Clear cache entries by namespace"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		_ = (*st).cacheSvc.DeleteByPrefix(ctx.Param("cacheName"))
@@ -184,13 +184,13 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/cache/clearCacheKey/:cacheKey"
 		summary: "Delete a specific cache key"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		_ = (*st).cacheSvc.Delete(ctx.Param("cacheKey"))
@@ -198,13 +198,13 @@ pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/cache/clearCacheAll"
 		summary: "Clear all cache entries"
 		tag: "Cache"
 		auth: .RequirePerms(["monitor:cache:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		(*st).cacheSvc.ClearAll()

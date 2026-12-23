@@ -6,7 +6,7 @@
 import db as sqldb
 import orm
 import ruoyi_backend.db as rdb
-import sprout
+import web_kit
 import std.testing
 
 fun MakeUserRow(userId: I64, deptId: I64, userName: String, nickName: String, status: String) -> sqldb.QueryResult {
@@ -77,11 +77,11 @@ fun TestSqlStoreTemplatesAndDualDialectPlaceholders(t: ^testing.Test) {
 	// Config validation: empty DSN / URL must fail-closed
 	match rdb.SqlStore.FromMysql("", 8, 2) {
 		.Ok(_) => t.Assert(false, "empty mysql DSN must fail")
-		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.InvalidConfig, "empty mysql DSN -> InvalidConfig")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.InvalidConfig, "empty mysql DSN -> InvalidConfig")
 	}
 	match rdb.SqlStore.FromPostgres("", 8, 2) {
 		.Ok(_) => t.Assert(false, "empty postgres URL must fail")
-		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.InvalidConfig, "empty postgres URL -> InvalidConfig")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.InvalidConfig, "empty postgres URL -> InvalidConfig")
 	}
 	t.Equal(ParseStoreMode("postgres"), StoreMode.Postgres, "ParseStoreMode postgres")
 	t.Equal(ParseStoreMode("pg"), StoreMode.Postgres, "ParseStoreMode pg")
@@ -141,7 +141,7 @@ fun TestSqlStoreUserAndOrgCrudWithMockMysql(t: ^testing.Test) {
 		isAsc: "asc"
 	}) {
 		.Ok(_) => t.Assert(false, "SQLi orderBy must be rejected")
-		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.ValidationFailed, "SQLi orderBy -> ValidationFailed")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.ValidationFailed, "SQLi orderBy -> ValidationFailed")
 	}
 
 	// 2. FindUserByName hydrates roleIds & postIds via orm SQL templates
@@ -237,7 +237,7 @@ fun TestSqlStorePostgresDialectAndAllMetaMonModules(t: ^testing.Test) {
 	mock.PushResult(MakeCountRow(2))
 	match store.DeleteDept(101) {
 		.Ok(_) => t.Assert(false, "DeleteDept with children must fail")
-		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.Conflict, "DeleteDept child guard -> Conflict")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.Conflict, "DeleteDept child guard -> Conflict")
 	}
 
 	// Post / Menu / Role / Dict / Config / Notice / OperLog / LoginInfor / Job / JobLog CRUD
@@ -385,7 +385,7 @@ fun TestSqlStorePostgresDialectAndAllMetaMonModules(t: ^testing.Test) {
 			return
 		}
 	}
-	let client = sprout.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+	let client = web_kit.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
 	let resp = client.Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=10", "", ""))
 	t.Equal(resp.status, 200, "HTTP user list through SqlStore returns 200")
 	t.Equal(JFieldInt(ParseJsonObj(t, resp.Text()), "total"), 1, "HTTP response matches mock SQL count")

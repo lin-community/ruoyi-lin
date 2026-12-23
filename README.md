@@ -1,6 +1,6 @@
 # RuoYi-Lin
 
-A single-binary, pure-Lin enterprise RBAC administration platform **100% REST-contract compatible with RuoYi-Vue v3.9.2**, built on [`lin-community/sprout`](https://github.com/lin-community/sprout) and [`lin-community/grove`](https://github.com/lin-community/grove), paired with a modern **Vue 3 + TypeScript + Vite + Element Plus** console styled with **Lin Cyan Editorial**.
+A single-binary, pure-Lin enterprise RBAC administration platform **100% REST-contract compatible with RuoYi-Vue v3.9.2**, built on [`lin-community/web-kit`](https://github.com/lin-community/web-kit) and [`lin-community/grove`](https://github.com/lin-community/grove), paired with a modern **Vue 3 + TypeScript + Vite + Element Plus** console styled with **Lin Cyan Editorial**.
 
 > **Zero JVM. Zero Node.js in production. Millisecond cold start. Memory footprint < 30 MB.**
 
@@ -23,7 +23,7 @@ A single-binary, pure-Lin enterprise RBAC administration platform **100% REST-co
 ┌──────────────────────────────────────────────────────────────────────────┐
 │  ruoyi-lin Backend (Single Native Pure-Lin Binary)                       │
 │  ┌────────────────────────────────────────────────────────────────────┐  │
-│  │  sprout App Core (Fail-Closed Startup Self-Check)                  │  │
+│  │  web-kit App Core (Fail-Closed Startup Self-Check)                 │  │
 │  │  • Deny-by-Default Route Registry (RequireAuth / RequirePerm)      │  │
 │  │  • 5-Level Parameterized DataScope & ValidateOrderBy Whitelist     │  │
 │  │  • Strict JSON Schema (additionalProperties: false)                │  │
@@ -60,7 +60,7 @@ A single-binary, pure-Lin enterprise RBAC administration platform **100% REST-co
 
 | Area | Legacy Java RuoYi | RuoYi-Lin |
 | :--- | :--- | :--- |
-| **Route Authorization** | Annotation-based (easy to forget on new endpoints) | **Deny-by-Default Fail-Closed** via `sprout`: any route without explicit public/auth policy aborts startup |
+| **Route Authorization** | Annotation-based (easy to forget on new endpoints) | **Deny-by-Default Fail-Closed** via `web-kit`: any route without explicit public/auth policy aborts startup |
 | **Scheduled Tasks (`sys_job`)** | Quartz reflection invokes arbitrary Java beans (historical RCE vector) | **Explicit Whitelist Registry** (`Map[String, JobFn]`): zero reflection, unknown targets rejected |
 | **Password Hashing** | BCrypt only | **Argon2id** by default + dual-prefix verifier transparently upgrading `$2a$`/`$2b$` hashes on login |
 | **SQL & DataScope** | String-concatenated `dataScope` SQL fragments & `orderByColumn` | **100% parameterized `sql-builder`** + parameterized 5-level `DataScope` + `ValidateOrderBy` whitelist |
@@ -154,7 +154,7 @@ docker compose --profile postgres up -d
    cd frontend && npm ci && npm run build && cd ..
    cd backend && lin build . -o ../ruoyi-lin-server && cd ..
    ```
-3. Configure production environment variables (in `.Prod` mode, `sprout` enforces a strong `JWT_SECRET`, non-wildcard CORS, and fail-closed security settings):
+3. Configure production environment variables (in `.Prod` mode, `web-kit` enforces a strong `JWT_SECRET`, non-wildcard CORS, and fail-closed security settings):
    ```bash
    export RUOYI_ENV=prod
    # MySQL mode:

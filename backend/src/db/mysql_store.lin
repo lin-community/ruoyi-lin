@@ -1,10 +1,10 @@
 //! Production `MysqlStore` query builder & `lin-community/mysql` pool contract.
 //!
-//! 100% parameterized via `sql_builder` + `sprout.ValidateOrderBy` whitelist:
+//! 100% parameterized via `sql_builder` + `web_kit.ValidateOrderBy` whitelist:
 //! ZERO SQL string concatenation for user filters, sort columns, or 5-level `DataScope`.
 
 import mysql
-import sprout
+import web_kit
 import sql_builder
 
 /// Whitelisted sortable columns for `sys_user`.
@@ -54,7 +54,7 @@ pub fun ApplyDataScopeQuery(q: sql_builder.SelectBuilder, scope: DataScopeContex
 }
 
 /// Builds a strictly parameterized MySQL `SELECT` for `sys_user` with `ValidateOrderBy` and 5-level `DataScope`.
-pub fun BuildUserListSql(userName: String, status: String, scope: DataScopeContext, pq: PageQuery) -> sql_builder.BuiltSql ! sprout.AppError {
+pub fun BuildUserListSql(userName: String, status: String, scope: DataScopeContext, pq: PageQuery) -> sql_builder.BuiltSql ! web_kit.AppError {
 	var q = sql_builder.SelectBuilder.New().From("sys_user").Columns(["user_id", "dept_id", "user_name", "nick_name", "email", "phonenumber", "sex", "status", "create_time"]).WhereEqText("del_flag", "0")
 
 	if userName.Len() > 0 {
@@ -67,7 +67,7 @@ pub fun BuildUserListSql(userName: String, status: String, scope: DataScopeConte
 
 	if pq.orderByColumn.Len() > 0 {
 		let dir = if pq.isAsc.ToAsciiLower() == "desc" { "DESC" } else { "ASC" }
-		let validated = try sprout.ValidateOrderBy(pq.orderByColumn + " " + dir, USER_ORDER_COLS)
+		let validated = try web_kit.ValidateOrderBy(pq.orderByColumn + " " + dir, USER_ORDER_COLS)
 		if validated.EndsWith(" DESC") {
 			let col = validated.Slice(0, validated.Len() - 5)
 			q = q.OrderByDesc(col)
@@ -93,16 +93,16 @@ pub fun BuildUserListSql(userName: String, status: String, scope: DataScopeConte
 
 	match q.Build(.Mysql) {
 		.Ok(built) => .Ok(built)
-		.Err(e) => .Err(sprout.AppError.ValidationFailed("sql builder error: " + e.ToString()))
+		.Err(e) => .Err(web_kit.AppError.ValidationFailed("sql builder error: " + e.ToString()))
 	}
 }
 
 /// Builds a parameterized MySQL `UPDATE` for upgrading a user's password hash (`BCrypt -> Argon2id`).
-pub fun BuildUpdatePasswordSql(userId: I64, argon2Hash: String) -> sql_builder.BuiltSql ! sprout.AppError {
+pub fun BuildUpdatePasswordSql(userId: I64, argon2Hash: String) -> sql_builder.BuiltSql ! web_kit.AppError {
 	let q = sql_builder.UpdateBuilder.New().Table("sys_user").Set("password", sql_builder.SqlParam.OfText(argon2Hash)).WhereEqInt("user_id", userId)
 	match q.Build(.Mysql) {
 		.Ok(built) => .Ok(built)
-		.Err(e) => .Err(sprout.AppError.Internal("sql builder error: " + e.ToString()))
+		.Err(e) => .Err(web_kit.AppError.Internal("sql builder error: " + e.ToString()))
 	}
 }
 
@@ -113,29 +113,29 @@ pub struct MysqlStore {
 
 def MysqlStore {
 	/// Initializes a `MysqlPool` from a MySQL DSN string (connections are dialed lazily on query).
-	pub fun FromDsn(dsn: String, maxOpen: I64, maxIdle: I64) -> MysqlStore ! sprout.AppError {
+	pub fun FromDsn(dsn: String, maxOpen: I64, maxIdle: I64) -> MysqlStore ! web_kit.AppError {
 		let p = match mysql.MysqlPool.FromDsnWithLimits(dsn, maxOpen, maxIdle) {
 			.Ok(pool) => pool
-			.Err(e) => return .Err(sprout.AppError.InvalidConfig("invalid mysql DSN: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.InvalidConfig("invalid mysql DSN: " + e.ToString()))
 		}
 		.Ok(MysqlStore{ pool: box p })
 	}
 
 	/// Executes a pre-built parameterized `BuiltSql` SELECT against the MySQL pool.
-	pub fun QueryBuilt(self, built: sql_builder.BuiltSql) -> mysql.QueryResult ! sprout.AppError {
+	pub fun QueryBuilt(self, built: sql_builder.BuiltSql) -> mysql.QueryResult ! web_kit.AppError {
 		let params = ToMysqlParams(built.params)
 		match (*self.pool).QueryParams(built.sql, params) {
 			.Ok(res) => .Ok(res)
-			.Err(e) => .Err(sprout.AppError.Internal("mysql query failed: " + e.ToString()))
+			.Err(e) => .Err(web_kit.AppError.Internal("mysql query failed: " + e.ToString()))
 		}
 	}
 
 	/// Executes a pre-built parameterized `BuiltSql` INSERT/UPDATE/DELETE against the MySQL pool.
-	pub fun ExecBuilt(self, built: sql_builder.BuiltSql) -> mysql.ExecResult ! sprout.AppError {
+	pub fun ExecBuilt(self, built: sql_builder.BuiltSql) -> mysql.ExecResult ! web_kit.AppError {
 		let params = ToMysqlParams(built.params)
 		match (*self.pool).ExecParams(built.sql, params) {
 			.Ok(res) => .Ok(res)
-			.Err(e) => .Err(sprout.AppError.Internal("mysql exec failed: " + e.ToString()))
+			.Err(e) => .Err(web_kit.AppError.Internal("mysql exec failed: " + e.ToString()))
 		}
 	}
 

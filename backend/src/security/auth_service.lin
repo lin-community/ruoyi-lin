@@ -1,11 +1,11 @@
 //! JWT session management (`jti = SecureToken256()`), token revocation (`forceLogout`),
-//! login brute-force lockout (5 fails -> 10 min lock), and `sprout.Authenticator`.
+//! login brute-force lockout (5 fails -> 10 min lock), and `web_kit.Authenticator`.
 
 import grove.web
 import jwt
 import resilience
 import ruoyi_backend.db
-import sprout
+import web_kit
 import std.strings
 import std.time
 
@@ -20,7 +20,7 @@ pub struct IssuedToken {
 	pub jti: String
 }
 
-/// Authentication & session security service wired into `SproutApp.SetAuthenticator`.
+/// Authentication & session security service wired into `web_kit.App.SetAuthenticator`.
 pub struct AuthService {
 	jwtSecret: String
 	jwtTtlSec: I64
@@ -32,10 +32,10 @@ pub struct AuthService {
 }
 
 def AuthService {
-	pub fun New(jwtSecret: String, jwtTtlSec: I64, maxLoginFailures: I64, lockDurationMs: I64, cacheSvc: CacheService, store: db.RuoyiStore) -> AuthService ! sprout.AppError {
+	pub fun New(jwtSecret: String, jwtTtlSec: I64, maxLoginFailures: I64, lockDurationMs: I64, cacheSvc: CacheService, store: db.RuoyiStore) -> AuthService ! web_kit.AppError {
 		let lim = match resilience.KeyedLimiter.New(60, 60_000, 16384) {
 			.Ok(l) => l
-			.Err(e) => return .Err(sprout.AppError.InvalidConfig("login limiter init failed: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.InvalidConfig("login limiter init failed: " + e.ToString()))
 		}
 		.Ok(AuthService{
 			jwtSecret: jwtSecret
@@ -87,8 +87,8 @@ def AuthService {
 	}
 
 	/// Issues a signed HS256 JWT carrying a 256-bit CSPRNG `jti` (`SecureToken256`).
-	pub fun IssueToken(self, u: db.SysUser) -> IssuedToken ! sprout.AppError {
-		let jti = try sprout.SecureToken256()
+	pub fun IssueToken(self, u: db.SysUser) -> IssuedToken ! web_kit.AppError {
+		let jti = try web_kit.SecureToken256()
 		let nowSec = jwt.NowUnixSec()
 		var cb = jwt.ClaimsBuilder.New()
 		cb.SetSub(u.userName)
@@ -104,7 +104,7 @@ def AuthService {
 	}
 
 	/// Permanently revokes a JWT `jti` until expiry and removes it from online sessions.
-	pub fun RevokeJti(self, jti: String) -> Unit ! sprout.AppError {
+	pub fun RevokeJti(self, jti: String) -> Unit ! web_kit.AppError {
 		if jti.Len() == 0 { return .Ok(.()) }
 		try self.cacheSvc.Set(BLACKLIST_PREFIX + jti, "revoked", self.jwtTtlSec * 1000)
 		_ = self.cacheSvc.Delete(LOGIN_TOKEN_PREFIX + jti)
@@ -142,11 +142,11 @@ def AuthService {
 		.Some(.(uid, jti))
 	}
 
-	/// `sprout.Authenticator` implementation resolving an authenticated `Principal` from JWT.
+	/// `web_kit.Authenticator` implementation resolving an authenticated `Principal` from JWT.
 	///
-	/// Super administrators (`*:*:*`) are expanded with `db.AllPermissions()` so `sprout`'s
+	/// Super administrators (`*:*:*`) are expanded with `db.AllPermissions()` so `web-kit`'s
 	/// exact-match `.RequirePerms` guard passes while `GET /getInfo` still reports `["*:*:*"]`.
-	pub fun Authenticate(self, ctx: ^web.Context) -> ?sprout.Principal {
+	pub fun Authenticate(self, ctx: ^web.Context) -> ?web_kit.Principal {
 		let pair = match self.VerifyRequestToken(ctx) {
 			.Some(v) => v
 			.None => return .None
@@ -174,7 +174,7 @@ def AuthService {
 		let scope = self.store.ResolveDataScope(u.userId)
 		ctx.Set("ruoyi_jti", jti)
 		ctx.Set("ruoyi_uid", u.userId.ToString())
-		.Some(sprout.Principal{
+		.Some(web_kit.Principal{
 			subject: u.userName
 			tenantId: u.userId.ToString()
 			deptId: u.deptId.ToString()

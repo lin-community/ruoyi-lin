@@ -2,14 +2,14 @@
 
 import db
 import orm
-import sprout
+import web_kit
 import sql_builder
 import std.json
 
 def SqlStore {
 	// ── Operation & Login Audit Logs ──────────────────────────────
 
-	pub fun AddOperLog(self, input: SysOperLog) -> SysOperLog ! sprout.AppError {
+	pub fun AddOperLog(self, input: SysOperLog) -> SysOperLog ! web_kit.AppError {
 		let cols = ["trace_id", "title", "business_type", "method", "request_method", "operator_type", "oper_name", "dept_name", "oper_url", "oper_ip", "oper_location", "oper_param", "json_result", "status", "error_msg", "cost_time"]
 		let vals = [sql_builder.SqlParam.Text(input.traceId), sql_builder.SqlParam.Text(input.title), sql_builder.SqlParam.Int(input.businessType), sql_builder.SqlParam.Text(input.method), sql_builder.SqlParam.Text(input.requestMethod), sql_builder.SqlParam.Int(input.operatorType), sql_builder.SqlParam.Text(input.operName), sql_builder.SqlParam.Text(input.deptName), sql_builder.SqlParam.Text(input.operUrl), sql_builder.SqlParam.Text(input.operIp), sql_builder.SqlParam.Text(input.operLocation), sql_builder.SqlParam.Text(input.operParam), sql_builder.SqlParam.Text(input.jsonResult), sql_builder.SqlParam.Int(input.status), sql_builder.SqlParam.Text(input.errorMsg), sql_builder.SqlParam.Int(input.costTime)]
 		let res = try ExecInsert(self.database, "sys_oper_log", cols, vals)
@@ -18,7 +18,7 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun ListOperLogs(self, title: String, operName: String, pq: PageQuery) -> PageResult[SysOperLog] ! sprout.AppError {
+	pub fun ListOperLogs(self, title: String, operName: String, pq: PageQuery) -> PageResult[SysOperLog] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_oper_log")
 		if title.Len() > 0 {
 			w = w.Like("title", LikePattern(title))
@@ -38,20 +38,20 @@ def SqlStore {
 		.Ok(PageResult[SysOperLog].Of(rows, total))
 	}
 
-	pub fun DeleteOperLogs(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteOperLogs(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_oper_log").InInts("oper_id", ids)
 		_ = try ExecDeleteWrapper(self.database, w)
 		.Ok(.())
 	}
 
-	pub fun CleanOperLogs(self) -> Unit ! sprout.AppError {
+	pub fun CleanOperLogs(self) -> Unit ! web_kit.AppError {
 		let empty = Map[String, db.DbValue].New()
 		_ = try ExecNamed(self.database, self.templates, "CleanOperLogs", empty)
 		.Ok(.())
 	}
 
-	pub fun AddLoginInfor(self, input: SysLoginInfor) -> SysLoginInfor ! sprout.AppError {
+	pub fun AddLoginInfor(self, input: SysLoginInfor) -> SysLoginInfor ! web_kit.AppError {
 		let cols = ["trace_id", "user_name", "ipaddr", "login_location", "browser", "os", "status", "msg"]
 		let vals = [sql_builder.SqlParam.Text(input.traceId), sql_builder.SqlParam.Text(input.userName), sql_builder.SqlParam.Text(input.ipaddr), sql_builder.SqlParam.Text(input.loginLocation), sql_builder.SqlParam.Text(input.browser), sql_builder.SqlParam.Text(input.os), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.msg)]
 		let res = try ExecInsert(self.database, "sys_logininfor", cols, vals)
@@ -60,7 +60,7 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun ListLoginInfors(self, userName: String, ipaddr: String, status: String, pq: PageQuery) -> PageResult[SysLoginInfor] ! sprout.AppError {
+	pub fun ListLoginInfors(self, userName: String, ipaddr: String, status: String, pq: PageQuery) -> PageResult[SysLoginInfor] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_logininfor")
 		if userName.Len() > 0 {
 			w = w.Like("user_name", LikePattern(userName))
@@ -83,14 +83,14 @@ def SqlStore {
 		.Ok(PageResult[SysLoginInfor].Of(rows, total))
 	}
 
-	pub fun DeleteLoginInfors(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteLoginInfors(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_logininfor").InInts("info_id", ids)
 		_ = try ExecDeleteWrapper(self.database, w)
 		.Ok(.())
 	}
 
-	pub fun CleanLoginInfors(self) -> Unit ! sprout.AppError {
+	pub fun CleanLoginInfors(self) -> Unit ! web_kit.AppError {
 		let empty = Map[String, db.DbValue].New()
 		_ = try ExecNamed(self.database, self.templates, "CleanLoginInfors", empty)
 		.Ok(.())
@@ -159,7 +159,7 @@ def SqlStore {
 
 	// ── Scheduled Jobs & Job Logs ─────────────────────────────────
 
-	pub fun ListJobs(self, jobName: String, jobGroup: String, status: String, pq: PageQuery) -> PageResult[SysJob] ! sprout.AppError {
+	pub fun ListJobs(self, jobName: String, jobGroup: String, status: String, pq: PageQuery) -> PageResult[SysJob] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_job")
 		if jobName.Len() > 0 {
 			w = w.Like("job_name", LikePattern(jobName))
@@ -182,14 +182,14 @@ def SqlStore {
 		.Ok(PageResult[SysJob].Of(rows, total))
 	}
 
-	pub fun FindJobById(self, jobId: I64) -> ?SysJob ! sprout.AppError {
+	pub fun FindJobById(self, jobId: I64) -> ?SysJob ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_job").EqInt("job_id", jobId).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
 		.Ok(.Some(RowToJob(res.rows[0])))
 	}
 
-	pub fun CreateJob(self, input: SysJob) -> SysJob ! sprout.AppError {
+	pub fun CreateJob(self, input: SysJob) -> SysJob ! web_kit.AppError {
 		let cols = ["job_name", "job_group", "invoke_target", "cron_expression", "misfire_policy", "concurrent", "status", "create_by", "remark"]
 		let vals = [sql_builder.SqlParam.Text(input.jobName), sql_builder.SqlParam.Text(input.jobGroup), sql_builder.SqlParam.Text(input.invokeTarget), sql_builder.SqlParam.Text(input.cronExpression), sql_builder.SqlParam.Text(input.misfirePolicy), sql_builder.SqlParam.Text(input.concurrent), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
 		let res = try ExecInsert(self.database, "sys_job", cols, vals)
@@ -198,26 +198,26 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun UpdateJob(self, patch: SysJob) -> Bool ! sprout.AppError {
+	pub fun UpdateJob(self, patch: SysJob) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_job").EqInt("job_id", patch.jobId).SetText("job_name", patch.jobName).SetText("job_group", patch.jobGroup).SetText("invoke_target", patch.invokeTarget).SetText("cron_expression", patch.cronExpression).SetText("misfire_policy", patch.misfirePolicy).SetText("concurrent", patch.concurrent).SetText("status", patch.status).SetText("remark", patch.remark)
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun UpdateJobStatus(self, jobId: I64, status: String) -> Bool ! sprout.AppError {
+	pub fun UpdateJobStatus(self, jobId: I64, status: String) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_job").EqInt("job_id", jobId).SetText("status", status)
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun DeleteJobs(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteJobs(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_job").InInts("job_id", ids)
 		_ = try ExecDeleteWrapper(self.database, w)
 		.Ok(.())
 	}
 
-	pub fun AddJobLog(self, input: SysJobLog) -> SysJobLog ! sprout.AppError {
+	pub fun AddJobLog(self, input: SysJobLog) -> SysJobLog ! web_kit.AppError {
 		let cols = ["run_id", "job_name", "job_group", "invoke_target", "job_message", "status", "exception_info"]
 		let vals = [sql_builder.SqlParam.Text(input.runId), sql_builder.SqlParam.Text(input.jobName), sql_builder.SqlParam.Text(input.jobGroup), sql_builder.SqlParam.Text(input.invokeTarget), sql_builder.SqlParam.Text(input.jobMessage), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.exceptionInfo)]
 		let res = try ExecInsert(self.database, "sys_job_log", cols, vals)
@@ -226,7 +226,7 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun ListJobLogs(self, jobName: String, pq: PageQuery) -> PageResult[SysJobLog] ! sprout.AppError {
+	pub fun ListJobLogs(self, jobName: String, pq: PageQuery) -> PageResult[SysJobLog] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_job_log")
 		if jobName.Len() > 0 {
 			w = w.Like("job_name", LikePattern(jobName))
@@ -243,7 +243,7 @@ def SqlStore {
 		.Ok(PageResult[SysJobLog].Of(rows, total))
 	}
 
-	pub fun CleanJobLogs(self) -> Unit ! sprout.AppError {
+	pub fun CleanJobLogs(self) -> Unit ! web_kit.AppError {
 		let empty = Map[String, db.DbValue].New()
 		_ = try ExecNamed(self.database, self.templates, "CleanJobLogs", empty)
 		.Ok(.())

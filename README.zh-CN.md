@@ -1,6 +1,6 @@
 # RuoYi-Lin
 
-基于纯 Lin 语言打造的企业级 RBAC 后台管理系统，**100% 兼容 RuoYi-Vue v3.9.2 REST 接口契约**。后端架设于 [`lin-community/sprout`](https://github.com/lin-community/sprout) 与 [`lin-community/grove`](https://github.com/lin-community/grove) 之上，V1 前端采用 **Vue 3 + TypeScript + Vite + Element Plus** 并遵循 **Lin Cyan Editorial** 现代极简视觉规范。
+基于纯 Lin 语言打造的企业级 RBAC 后台管理系统，**100% 兼容 RuoYi-Vue v3.9.2 REST 接口契约**。后端架设于 [`lin-community/web-kit`](https://github.com/lin-community/web-kit) 与 [`lin-community/grove`](https://github.com/lin-community/grove) 之上，V1 前端采用 **Vue 3 + TypeScript + Vite + Element Plus** 并遵循 **Lin Cyan Editorial** 现代极简视觉规范。
 
 > **零 JVM · 生产环境零 Node.js · 毫秒级冷启动 · 内存占用 < 30 MB · 单原生二进制交付**
 
@@ -23,7 +23,7 @@
 ┌──────────────────────────────────────────────────────────────────────────┐
 │  ruoyi-lin 后端（100% 纯 Lin 单二进制服务）                               │
 │  ┌────────────────────────────────────────────────────────────────────┐  │
-│  │  sprout 应用框架底座（Fail-Closed 启动安全自检）                    │  │
+│  │  web-kit 应用框架底座（Fail-Closed 启动安全自检）                   │  │
 │  │  • Deny-by-Default 路由表守卫（RequireAuth / RequirePerm）          │  │
 │  │  • 5 级全参数化 DataScope 与 ValidateOrderBy 排序列白名单           │  │
 │  │  • 严格 JSON Schema（additionalProperties: false 防 Mass Assignment）│ │
@@ -60,7 +60,7 @@
 
 | 维度 | 原版 Java RuoYi | RuoYi-Lin |
 | :--- | :--- | :--- |
-| **路由鉴权模型** | 注解式声明（新增接口漏加易导致越权） | **`sprout` Deny-by-Default Fail-Closed**：未显式声明公开/鉴权策略的路由在启动自检直接报错阻断 |
+| **路由鉴权模型** | 注解式声明（新增接口漏加易导致越权） | **`web-kit` Deny-by-Default Fail-Closed**：未显式声明公开/鉴权策略的路由在启动自检直接报错阻断 |
 | **定时任务（`sys_job`）** | Quartz 反射调用任意 Bean 方法（历史高危 RCE 面） | **显式白名单注册表**（`Map[String, JobFn]`）：零反射，未知目标一律拒绝 |
 | **密码存储与迁移** | 单一 BCrypt | 默认 **`Argon2id`**，同时兼容 `$2a$`/`$2b$` 旧密文并在首次成功登录时透明升级 |
 | **SQL 与数据权限** | 拼接 `dataScope` SQL 片段与 `orderByColumn` | **100% `sql-builder` 参数化绑定** + 参数化 5 级 `DataScope` + `ValidateOrderBy` 白名单 |
@@ -154,7 +154,7 @@ docker compose --profile postgres up -d
    cd frontend && npm ci && npm run build && cd ..
    cd backend && lin build . -o ../ruoyi-lin-server && cd ..
    ```
-3. 配置生产环境变量启动（`.Prod` 模式下 `sprout` 强制校验强 `JWT_SECRET`、禁止通配 CORS 等安全红线）：
+3. 配置生产环境变量启动（`.Prod` 模式下 `web-kit` 强制校验强 `JWT_SECRET`、禁止通配 CORS 等安全红线）：
    ```bash
    export RUOYI_ENV=prod
    # MySQL 模式：

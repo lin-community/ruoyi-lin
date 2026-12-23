@@ -1,6 +1,6 @@
 //! Concurrency-safe in-memory `MemoryStore`: core state, 5-level `DataScope`, and User CRUD.
 
-import sprout
+import web_kit
 import std.strings
 
 struct MemoryState {
@@ -316,14 +316,14 @@ def MemoryStore {
 		PageResult[SysUser].Of(page, total)
 	}
 
-	pub fun CreateUser(self, input: SysUser) -> SysUser ! sprout.AppError {
+	pub fun CreateUser(self, input: SysUser) -> SysUser ! web_kit.AppError {
 		_ = <-self.lock
 		let st = self.state
 		var i: I64 = 0
 		for i < (*st).users.Len() {
 			if (*st).users[i].delFlag == "0" && (*st).users[i].userName == input.userName {
 				_ = self.lock.TrySend(true)
-				return .Err(sprout.AppError.Conflict("username already exists: " + input.userName))
+				return .Err(web_kit.AppError.Conflict("username already exists: " + input.userName))
 			}
 			i += 1
 		}
@@ -376,9 +376,9 @@ def MemoryStore {
 		ok
 	}
 
-	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! sprout.AppError {
+	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! web_kit.AppError {
 		if userId == 1 {
-			return .Err(sprout.AppError.Forbidden("cannot modify super administrator status"))
+			return .Err(web_kit.AppError.Forbidden("cannot modify super administrator status"))
 		}
 		_ = <-self.lock
 		let st = self.state
@@ -395,7 +395,7 @@ def MemoryStore {
 			i += 1
 		}
 		_ = self.lock.TrySend(true)
-		if !found { return .Err(sprout.AppError.NotFound("user not found")) }
+		if !found { return .Err(web_kit.AppError.NotFound("user not found")) }
 		.Ok(.())
 	}
 
@@ -418,9 +418,9 @@ def MemoryStore {
 		ok
 	}
 
-	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ContainsI64(ids, 1) {
-			return .Err(sprout.AppError.Forbidden("cannot delete super administrator"))
+			return .Err(web_kit.AppError.Forbidden("cannot delete super administrator"))
 		}
 		_ = <-self.lock
 		let st = self.state

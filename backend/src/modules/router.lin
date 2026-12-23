@@ -1,16 +1,16 @@
-//! Top-level RuoYi-Lin `SproutApp` router assembly across all 14 modules,
+//! Top-level RuoYi-Lin `web_kit.App` router assembly across all 14 modules,
 //! OpenAPI 3.1.0 metadata, static SPA hosting, and LIFO graceful shutdown hooks.
 
 import grove.web
-import sprout
+import web_kit
 import std.fs
 
-/// Builds and validates the complete `SproutApp` instance with Fail-Closed security gates.
+/// Builds and validates the complete `web_kit.App` instance with Fail-Closed security gates.
 ///
 /// Registers all 14 RuoYi-Vue v3.9.2 modules, JWT authenticator, OpenAPI 3.1.0 docs
 /// (`/openapi.json` & `/docs`), optional `MountStaticSpa`, and LIFO shutdown hooks.
-pub fun BuildRuoyiApp(st: ^AppState, bootOpts: sprout.BootSecurityOptions, staticDir: String) -> sprout.SproutApp ! sprout.AppError {
-	var app = sprout.SproutApp.New(bootOpts, .RuoYi)
+pub fun BuildRuoyiApp(st: ^AppState, bootOpts: web_kit.BootSecurityOptions, staticDir: String) -> web_kit.App ! web_kit.AppError {
+	var app = web_kit.App.New(bootOpts, .RuoYi)
 	app.SetOpenApiMeta("RuoYi-Lin Enterprise RBAC API", "0.1.0")
 	app.SetAuthenticator((ctx: ^web.Context) => { (*st).authSvc.Authenticate(ctx) })
 

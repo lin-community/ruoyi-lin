@@ -263,15 +263,6 @@ version = "0.1.8"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
-name = "sprout"
-git = "https://github.com/lin-community/sprout.git"
-requested = "version:>=0.1.0"
-rev = "b9d78f04dcce0712ea2fee349caeee836bd12a4b"
-pkg = "lin-community/sprout"
-version = "0.1.0"
-registry = "https://linlang-dev.github.io/packages"
-
-[[package]]
 name = "sql_builder"
 git = "https://github.com/lin-community/sql-builder.git"
 requested = "version:>=0.1.0"
@@ -332,6 +323,15 @@ requested = "version:>=0.1.5"
 rev = "9ddf104f06f2da00a5cd184548fbcd7feacc7291"
 pkg = "lin-community/url"
 version = "0.1.5"
+registry = "https://linlang-dev.github.io/packages"
+
+[[package]]
+name = "web_kit"
+git = "https://github.com/lin-community/web-kit.git"
+requested = "version:>=0.1.0"
+rev = "bf3f772cf20a5d77ecdd6839685221be2807f03c"
+pkg = "lin-community/web-kit"
+version = "0.1.0"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]

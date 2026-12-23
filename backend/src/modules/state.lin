@@ -6,7 +6,7 @@ import ruoyi_backend.db
 import ruoyi_backend.jobs
 import ruoyi_backend.middleware
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.json
 import std.strings
 import ulid
@@ -21,7 +21,7 @@ pub struct AppState {
 	pub pwPolicy: security.PasswordPolicy
 	pub jobReg: jobs.JobRegistry
 	pub metrics: middleware.RuntimeMetrics
-	pub idGen: sprout.UuidV7Generator
+	pub idGen: web_kit.UuidV7Generator
 	pub logger: log.Logger
 	pub demoMode: Bool
 	pub captchaEnabled: Bool
@@ -60,10 +60,10 @@ pub fun OkTable(ctx: ^web.Context, rows: List[json.JsonValue], total: I64) {
 }
 
 /// Writes an `xlsx.Workbook` as an HTTP binary download response with a ULID correlation header.
-pub fun WriteXlsxResponse(ctx: ^web.Context, wb: xlsx.Workbook, fileName: String) -> Unit ! sprout.AppError {
+pub fun WriteXlsxResponse(ctx: ^web.Context, wb: xlsx.Workbook, fileName: String) -> Unit ! web_kit.AppError {
 	let bytes = match xlsx.Write(wb) {
 		.Ok(b) => b
-		.Err(e) => return .Err(sprout.AppError.Internal("xlsx export failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("xlsx export failed: " + e.ToString()))
 	}
 	_ = ctx.SetHeader("Content-Disposition", "attachment; filename=\"" + fileName + "\"")
 	_ = ctx.SetHeader("X-Export-Batch-Id", ulid.New().ToString())
@@ -90,10 +90,10 @@ pub fun ParsePageQuery(ctx: ^web.Context) -> db.PageQuery {
 }
 
 /// Strictly parses a comma-separated list of integer IDs (e.g., `"2,3,4"`).
-pub fun ParseIdList(raw: String) -> List[I64] ! sprout.AppError {
+pub fun ParseIdList(raw: String) -> List[I64] ! web_kit.AppError {
 	let trimmed = raw.Trim()
 	if trimmed.Len() == 0 {
-		return .Err(sprout.AppError.ValidationFailed("id list must not be empty"))
+		return .Err(web_kit.AppError.ValidationFailed("id list must not be empty"))
 	}
 	let parts = trimmed.Split(",")
 	let out = List[I64].WithCapacity(parts.Len())
@@ -101,11 +101,11 @@ pub fun ParseIdList(raw: String) -> List[I64] ! sprout.AppError {
 	for i < parts.Len() {
 		let p = parts[i].Trim()
 		if p.Len() == 0 {
-			return .Err(sprout.AppError.ValidationFailed("invalid empty id in list"))
+			return .Err(web_kit.AppError.ValidationFailed("invalid empty id in list"))
 		}
 		let v = match I64.Parse(p) {
 			.Some(n) => n
-			.None => return .Err(sprout.AppError.ValidationFailed("invalid integer id: " + p))
+			.None => return .Err(web_kit.AppError.ValidationFailed("invalid integer id: " + p))
 		}
 		out.Push(v)
 		i += 1
@@ -114,18 +114,18 @@ pub fun ParseIdList(raw: String) -> List[I64] ! sprout.AppError {
 }
 
 /// Parses the strict JSON request body object and returns both `(rawBody, map)`.
-pub fun ReadBodyObject(ctx: ^web.Context) -> struct(String, Map[String, json.JsonValue]) ! sprout.AppError {
+pub fun ReadBodyObject(ctx: ^web.Context) -> struct(String, Map[String, json.JsonValue]) ! web_kit.AppError {
 	let body = match ctx.BodyText() {
 		.Ok(s) => s
-		.Err(_) => return .Err(sprout.AppError.ValidationFailed("failed to read request body"))
+		.Err(_) => return .Err(web_kit.AppError.ValidationFailed("failed to read request body"))
 	}
 	let parsed = match json.ParseWith(body, json.ParseOptions{ allowDuplicateKeys: false; maxDepth: 64 }) {
 		.Ok(v) => v
-		.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid JSON request body"))
+		.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid JSON request body"))
 	}
 	match parsed {
 		.Obj(m) => .Ok(.(body, m))
-		_ => .Err(sprout.AppError.ValidationFailed("request body must be a JSON object"))
+		_ => .Err(web_kit.AppError.ValidationFailed("request body must be a JSON object"))
 	}
 }
 
@@ -191,7 +191,7 @@ pub fun ObjIntList(m: Map[String, json.JsonValue], key: String) -> List[I64] {
 }
 
 /// Resolves the caller's userId and 5-level `DataScopeContext` from the authenticated `Principal`.
-pub fun ResolveCallerScope(st: ^AppState, principal: ?sprout.Principal) -> db.DataScopeContext {
+pub fun ResolveCallerScope(st: ^AppState, principal: ?web_kit.Principal) -> db.DataScopeContext {
 	match principal {
 		.Some(p) => {
 			// Check tenantId first (set by AuthService), otherwise lookup by subject (TestClient.AsPrincipal).
@@ -235,7 +235,7 @@ pub fun ResolveCallerScope(st: ^AppState, principal: ?sprout.Principal) -> db.Da
 }
 
 /// Resolves caller user ID from `Principal` (supporting both JWT auth and `TestClient.AsPrincipal`).
-pub fun ResolveCallerUserId(st: ^AppState, principal: ?sprout.Principal) -> I64 {
+pub fun ResolveCallerUserId(st: ^AppState, principal: ?web_kit.Principal) -> I64 {
 	match principal {
 		.Some(p) => {
 			if p.tenantId.Len() > 0 {
@@ -253,9 +253,9 @@ pub fun ResolveCallerUserId(st: ^AppState, principal: ?sprout.Principal) -> I64 
 }
 
 /// Validates a `orderByColumn` query parameter against `allowedCols` when non-empty.
-pub fun ValidateOptionalOrderBy(pq: db.PageQuery, allowedCols: Slice[String]) -> Unit ! sprout.AppError {
+pub fun ValidateOptionalOrderBy(pq: db.PageQuery, allowedCols: Slice[String]) -> Unit ! web_kit.AppError {
 	if pq.orderByColumn.Len() == 0 { return .Ok(.()) }
 	let dir = if pq.isAsc.ToAsciiLower() == "desc" { "DESC" } else { "ASC" }
-	_ = try sprout.ValidateOrderBy(pq.orderByColumn + " " + dir, allowedCols)
+	_ = try web_kit.ValidateOrderBy(pq.orderByColumn + " " + dir, allowedCols)
 	.Ok(.())
 }

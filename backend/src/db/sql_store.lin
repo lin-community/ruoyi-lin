@@ -7,7 +7,7 @@
 
 import db
 import orm
-import sprout
+import web_kit
 import sql_builder
 import std.strings
 
@@ -39,7 +39,7 @@ pub struct SqlStore {
 
 def SqlStore {
 	/// Wraps any `db.Database` handle (MySQL, PostgreSQL, or `db.MockDriver`).
-	pub fun FromDatabase(database: db.Database) -> SqlStore ! sprout.AppError {
+	pub fun FromDatabase(database: db.Database) -> SqlStore ! web_kit.AppError {
 		let tpls = try LoadSqlTemplates()
 		let lock = Channel[Bool].New(1)
 		_ = lock.TrySend(true)
@@ -53,9 +53,9 @@ def SqlStore {
 	}
 
 	/// Opens a production MySQL-backed `SqlStore` via `db.Database.OpenMysql`.
-	pub fun FromMysql(dsn: String, maxOpen: I64, maxIdle: I64) -> SqlStore ! sprout.AppError {
+	pub fun FromMysql(dsn: String, maxOpen: I64, maxIdle: I64) -> SqlStore ! web_kit.AppError {
 		if dsn.Trim().Len() == 0 {
-			return .Err(sprout.AppError.InvalidConfig("RUOYI_MYSQL_DSN must not be empty when RUOYI_STORE=mysql"))
+			return .Err(web_kit.AppError.InvalidConfig("RUOYI_MYSQL_DSN must not be empty when RUOYI_STORE=mysql"))
 		}
 		let database = match db.Database.OpenMysql(dsn, maxOpen, maxIdle) {
 			.Ok(d) => d
@@ -65,9 +65,9 @@ def SqlStore {
 	}
 
 	/// Opens a production PostgreSQL-backed `SqlStore` via `db.Database.OpenPostgres`.
-	pub fun FromPostgres(url: String, maxConns: I64, maxIdle: I64) -> SqlStore ! sprout.AppError {
+	pub fun FromPostgres(url: String, maxConns: I64, maxIdle: I64) -> SqlStore ! web_kit.AppError {
 		if url.Trim().Len() == 0 {
-			return .Err(sprout.AppError.InvalidConfig("RUOYI_POSTGRES_URL must not be empty when RUOYI_STORE=postgres"))
+			return .Err(web_kit.AppError.InvalidConfig("RUOYI_POSTGRES_URL must not be empty when RUOYI_STORE=postgres"))
 		}
 		let database = match db.Database.OpenPostgres(url, maxConns, maxIdle) {
 			.Ok(d) => d
@@ -77,7 +77,7 @@ def SqlStore {
 	}
 
 	/// Hydrates `roleIds` and `postIds` for a loaded `SysUser` via compiled SQL templates.
-	fun HydrateUserRelations(self, u: SysUser) -> SysUser ! sprout.AppError {
+	fun HydrateUserRelations(self, u: SysUser) -> SysUser ! web_kit.AppError {
 		var out = u
 		let rRes = try QueryNamed(self.database, self.templates, "FindUserRoleIds", IdParamMap("user_id", u.userId))
 		out.roleIds = CollectIdColumn(rRes, "role_id")
@@ -87,7 +87,7 @@ def SqlStore {
 	}
 
 	/// Collects `rootDeptId` and all active descendant department IDs from `sys_dept`.
-	pub fun CollectDeptSubtreeIds(self, rootDeptId: I64) -> List[I64] ! sprout.AppError {
+	pub fun CollectDeptSubtreeIds(self, rootDeptId: I64) -> List[I64] ! web_kit.AppError {
 		let out: List[I64] = []
 		if rootDeptId <= 0 { return .Ok(out) }
 		let w = orm.QueryWrapper.New("sys_dept").Select(["dept_id", "ancestors"]).EqText("del_flag", "0")
@@ -107,7 +107,7 @@ def SqlStore {
 	}
 
 	/// Resolves the effective 5-level `DataScopeContext` for `userId` from SQL tables.
-	pub fun ResolveDataScope(self, userId: I64) -> DataScopeContext ! sprout.AppError {
+	pub fun ResolveDataScope(self, userId: I64) -> DataScopeContext ! web_kit.AppError {
 		let uOpt = try self.FindUserById(userId)
 		let u = match uOpt {
 			.Some(v) => v
@@ -169,7 +169,7 @@ def SqlStore {
 		})
 	}
 
-	pub fun FindUserByName(self, userName: String) -> ?SysUser ! sprout.AppError {
+	pub fun FindUserByName(self, userName: String) -> ?SysUser ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_user").EqText("del_flag", "0").EqText("user_name", userName).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
@@ -177,7 +177,7 @@ def SqlStore {
 		.Ok(.Some(hydrated))
 	}
 
-	pub fun FindUserById(self, userId: I64) -> ?SysUser ! sprout.AppError {
+	pub fun FindUserById(self, userId: I64) -> ?SysUser ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_user").EqText("del_flag", "0").EqInt("user_id", userId).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
@@ -185,19 +185,19 @@ def SqlStore {
 		.Ok(.Some(hydrated))
 	}
 
-	pub fun UpdateUserPassword(self, userId: I64, newHash: String) -> Bool ! sprout.AppError {
+	pub fun UpdateUserPassword(self, userId: I64, newHash: String) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_user").SetText("password", newHash).EqInt("user_id", userId).EqText("del_flag", "0")
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun UpdateUserLoginMeta(self, userId: I64, ip: String, ts: String) -> Unit ! sprout.AppError {
+	pub fun UpdateUserLoginMeta(self, userId: I64, ip: String, ts: String) -> Unit ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_user").SetText("login_ip", ip).SetText("login_date", ts).EqInt("user_id", userId)
 		_ = try ExecUpdateWrapper(self.database, w)
 		.Ok(.())
 	}
 
-	pub fun ListUsers(self, userName: String, phonenumber: String, status: String, deptId: I64, scope: DataScopeContext, pq: PageQuery) -> PageResult[SysUser] ! sprout.AppError {
+	pub fun ListUsers(self, userName: String, phonenumber: String, status: String, deptId: I64, scope: DataScopeContext, pq: PageQuery) -> PageResult[SysUser] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_user").Select(["user_id", "dept_id", "user_name", "nick_name", "user_type", "email", "phonenumber", "sex", "avatar", "status", "del_flag", "login_ip", "login_date", "create_by", "create_time", "remark"]).EqText("del_flag", "0")
 		if userName.Len() > 0 {
 			w = w.Like("user_name", LikePattern(userName))
@@ -226,9 +226,9 @@ def SqlStore {
 		.Ok(PageResult[SysUser].Of(rows, total))
 	}
 
-	pub fun CreateUser(self, input: SysUser) -> SysUser ! sprout.AppError {
+	pub fun CreateUser(self, input: SysUser) -> SysUser ! web_kit.AppError {
 		if let .Some(_) = try self.FindUserByName(input.userName) {
-			return .Err(sprout.AppError.Conflict("username already exists: " + input.userName))
+			return .Err(web_kit.AppError.Conflict("username already exists: " + input.userName))
 		}
 		let cols = ["dept_id", "user_name", "nick_name", "user_type", "email", "phonenumber", "sex", "avatar", "password", "status", "del_flag", "create_by", "remark"]
 		let vals = [sql_builder.SqlParam.Int(input.deptId), sql_builder.SqlParam.Text(input.userName), sql_builder.SqlParam.Text(input.nickName), sql_builder.SqlParam.Text(input.userType), sql_builder.SqlParam.Text(input.email), sql_builder.SqlParam.Text(input.phonenumber), sql_builder.SqlParam.Text(input.sex), sql_builder.SqlParam.Text(input.avatar), sql_builder.SqlParam.Text(input.password), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text("0"), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
@@ -243,7 +243,7 @@ def SqlStore {
 		.Ok(created)
 	}
 
-	pub fun UpdateUser(self, patch: SysUser) -> Bool ! sprout.AppError {
+	pub fun UpdateUser(self, patch: SysUser) -> Bool ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_user").EqInt("user_id", patch.userId).EqText("del_flag", "0").SetText("email", patch.email).SetText("phonenumber", patch.phonenumber).SetText("remark", patch.remark)
 		if patch.deptId > 0 {
 			w = w.SetInt("dept_id", patch.deptId)
@@ -267,19 +267,19 @@ def SqlStore {
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! sprout.AppError {
+	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! web_kit.AppError {
 		if userId == 1 {
-			return .Err(sprout.AppError.Forbidden("cannot modify super administrator status"))
+			return .Err(web_kit.AppError.Forbidden("cannot modify super administrator status"))
 		}
 		let w = orm.QueryWrapper.New("sys_user").SetText("status", status).EqInt("user_id", userId).EqText("del_flag", "0")
 		let res = try ExecUpdateWrapper(self.database, w)
 		if res.rowsAffected == 0 {
-			return .Err(sprout.AppError.NotFound("user not found"))
+			return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		.Ok(.())
 	}
 
-	pub fun SetUserRoles(self, userId: I64, roleIds: List[I64]) -> Bool ! sprout.AppError {
+	pub fun SetUserRoles(self, userId: I64, roleIds: List[I64]) -> Bool ! web_kit.AppError {
 		let tpls = self.templates
 		let dialect = self.dialect
 		let delBuilt = try CompileNamedSql(tpls, "DeleteUserRoles", dialect, IdParamMap("user_id", userId))
@@ -304,7 +304,7 @@ def SqlStore {
 		}
 	}
 
-	fun ReplaceUserPosts(self, userId: I64, postIds: List[I64]) -> Unit ! sprout.AppError {
+	fun ReplaceUserPosts(self, userId: I64, postIds: List[I64]) -> Unit ! web_kit.AppError {
 		let tpls = self.templates
 		let dialect = self.dialect
 		let delBuilt = try CompileNamedSql(tpls, "DeleteUserPosts", dialect, IdParamMap("user_id", userId))
@@ -329,9 +329,9 @@ def SqlStore {
 		}
 	}
 
-	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ContainsI64(ids, 1) {
-			return .Err(sprout.AppError.Forbidden("cannot delete super administrator"))
+			return .Err(web_kit.AppError.Forbidden("cannot delete super administrator"))
 		}
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_user").SetText("del_flag", "2").InInts("user_id", ids)
@@ -339,7 +339,7 @@ def SqlStore {
 		.Ok(.())
 	}
 
-	pub fun GetUserRolesAndPerms(self, userId: I64) -> struct(List[SysRole], List[String]) ! sprout.AppError {
+	pub fun GetUserRolesAndPerms(self, userId: I64) -> struct(List[SysRole], List[String]) ! web_kit.AppError {
 		let uOpt = try self.FindUserById(userId)
 		let u = match uOpt {
 			.Some(v) => v
@@ -385,7 +385,7 @@ def SqlStore {
 		.Ok(.(userRoles, perms))
 	}
 
-	pub fun GetMenusForUser(self, userId: I64) -> List[SysMenu] ! sprout.AppError {
+	pub fun GetMenusForUser(self, userId: I64) -> List[SysMenu] ! web_kit.AppError {
 		let uOpt = try self.FindUserById(userId)
 		let u = match uOpt {
 			.Some(v) => v

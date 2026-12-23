@@ -239,7 +239,7 @@ fun SeedNotices() -> List[SysNotice] {
 		noticeId: 1
 		noticeTitle: "RuoYi-Lin v0.1.0 纯 Lin 单二进制后台上线"
 		noticeType: "2"
-		noticeContent: "Built on sprout + grove with zero-reflection security and millisecond cold start."
+		noticeContent: "Built on web-kit + grove with zero-reflection security and millisecond cold start."
 		status: "0"
 		createTime: SEED_TIME
 	}, SysNotice{

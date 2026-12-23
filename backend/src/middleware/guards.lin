@@ -4,7 +4,7 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.json
 import std.time
 
@@ -64,9 +64,9 @@ def RuntimeMetrics {
 }
 
 /// Blocks mutating requests when `demoMode == true` with `403 Forbidden`.
-pub fun CheckDemoMode(demoMode: Bool) -> Unit ! sprout.AppError {
+pub fun CheckDemoMode(demoMode: Bool) -> Unit ! web_kit.AppError {
 	if demoMode {
-		return .Err(sprout.AppError.Forbidden("演示模式，不允许操作"))
+		return .Err(web_kit.AppError.Forbidden("演示模式，不允许操作"))
 	}
 	.Ok(.())
 }
@@ -74,7 +74,7 @@ pub fun CheckDemoMode(demoMode: Bool) -> Unit ! sprout.AppError {
 /// Enforces `RepeatSubmit` idempotency guard for identical mutating requests within `windowMs`.
 ///
 /// Key is scoped by caller subject + HTTP method + path + request body digest/header token.
-pub fun CheckRepeatSubmit(cs: security.CacheService, ctx: ^web.Context, principal: ?sprout.Principal, bodyText: String, windowMs: I64) -> Unit ! sprout.AppError {
+pub fun CheckRepeatSubmit(cs: security.CacheService, ctx: ^web.Context, principal: ?web_kit.Principal, bodyText: String, windowMs: I64) -> Unit ! web_kit.AppError {
 	if windowMs <= 0 { return .Ok(.()) }
 	let subject = match principal {
 		.Some(p) => p.subject
@@ -86,13 +86,13 @@ pub fun CheckRepeatSubmit(cs: security.CacheService, ctx: ^web.Context, principa
 	}
 	let key = REPEAT_PREFIX + subject + ":" + ctx.Method() + ":" + ctx.Path() + ":" + idemKey
 	if let .Some(_) = cs.Get(key) {
-		return .Err(sprout.AppError.Conflict("不允许重复提交，请稍候再试"))
+		return .Err(web_kit.AppError.Conflict("不允许重复提交，请稍候再试"))
 	}
 	try cs.Set(key, "1", windowMs)
 	.Ok(.())
 }
 
-/// Redacts sensitive fields from a flat JSON object map using `sprout.RedactSensitiveMap`.
+/// Redacts sensitive fields from a flat JSON object map using `web_kit.RedactSensitiveMap`.
 pub fun RedactJsonParams(rawJson: String) -> String {
 	if rawJson.Len() == 0 { return "{}" }
 	let parsed = match json.Parse(rawJson) {
@@ -112,7 +112,7 @@ pub fun RedactJsonParams(rawJson: String) -> String {
 				}
 				flat.Set(k, s)
 			}
-			let redacted = sprout.RedactSensitiveMap(flat)
+			let redacted = web_kit.RedactSensitiveMap(flat)
 			let outObj: Map[String, json.JsonValue] = [:]
 			for rk, rv in redacted {
 				outObj.Set(rk, json.JsonValue.Str(rv))
@@ -131,7 +131,7 @@ pub fun FormatTimestampNow() -> String {
 }
 
 /// Records an audited `SysOperLog` entry with CSPRNG-UUIDv7 `traceId` and redacted parameters.
-pub fun RecordOperLog(store: db.RuoyiStore, idGen: sprout.UuidV7Generator, ctx: ^web.Context, principal: ?sprout.Principal, title: String, businessType: I64, methodName: String, rawParams: String, status: I64, errorMsg: String) {
+pub fun RecordOperLog(store: db.RuoyiStore, idGen: web_kit.UuidV7Generator, ctx: ^web.Context, principal: ?web_kit.Principal, title: String, businessType: I64, methodName: String, rawParams: String, status: I64, errorMsg: String) {
 	let traceId = match idGen.Next() {
 		.Ok(id) => id
 		.Err(_) => ""

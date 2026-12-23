@@ -1,7 +1,7 @@
 //! RuoYi-Lin Pure-Lin Enterprise RBAC Backend entrypoint.
 //!
 //! Wires `RuoyiConfig` -> Store (`MemoryStore` / `KvStore` / `SqlStore` for MySQL & PostgreSQL) & Cache
-//! (`cache.Cache` / `redis.Pool`) -> `SproutApp.Build()` (Fail-Closed!) -> 14 RuoYi modules
+//! (`cache.Cache` / `redis.Pool`) -> `web_kit.App.Build()` (Fail-Closed!) -> 14 RuoYi modules
 //! + explicit `cron` whitelist -> `MountStaticSpa("/", cfg.staticDir, "index.html")` ->
 //! graceful LIFO shutdown (`cron` -> `web` -> `log`).
 
@@ -11,20 +11,20 @@ import ruoyi_backend.jobs
 import ruoyi_backend.middleware
 import ruoyi_backend.modules
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.time
 
 /// Initialized RuoYi runtime bundle returned by `BootstrapRuoyi`.
 pub struct RuoyiRuntime {
 	pub state: ^modules.AppState
-	pub app: sprout.SproutApp
+	pub app: web_kit.App
 }
 
-/// Initializes all backend subsystems and builds the fail-closed `SproutApp` using an explicit `RuoyiStore`.
-pub fun BootstrapRuoyiWithStore(cfg: RuoyiConfig, store: db.RuoyiStore, kvAdapter: ?db.KvStore) -> RuoyiRuntime ! sprout.AppError {
+/// Initializes all backend subsystems and builds the fail-closed `web_kit.App` using an explicit `RuoyiStore`.
+pub fun BootstrapRuoyiWithStore(cfg: RuoyiConfig, store: db.RuoyiStore, kvAdapter: ?db.KvStore) -> RuoyiRuntime ! web_kit.AppError {
 	let logger = match log.Logger.New(log.LogOptions.Default()) {
 		.Ok(l) => l
-		.Err(e) => return .Err(sprout.AppError.Internal("logger init failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("logger init failed: " + e.ToString()))
 	}
 
 	let cacheSvc = match cfg.cacheMode {
@@ -43,7 +43,7 @@ pub fun BootstrapRuoyiWithStore(cfg: RuoyiConfig, store: db.RuoyiStore, kvAdapte
 		pwPolicy: security.PasswordPolicy.New(cfg.argon2MemoryKiB, cfg.argon2Iterations)
 		jobReg: jobReg
 		metrics: middleware.RuntimeMetrics.New()
-		idGen: sprout.UuidV7Generator.New()
+		idGen: web_kit.UuidV7Generator.New()
 		logger: logger
 		demoMode: cfg.demoMode
 		captchaEnabled: cfg.captchaEnabled
@@ -58,8 +58,8 @@ pub fun BootstrapRuoyiWithStore(cfg: RuoyiConfig, store: db.RuoyiStore, kvAdapte
 	.Ok(RuoyiRuntime{ state: st; app: app })
 }
 
-/// Initializes all backend subsystems and builds the fail-closed `SproutApp`.
-pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! sprout.AppError {
+/// Initializes all backend subsystems and builds the fail-closed `web_kit.App`.
+pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! web_kit.AppError {
 	var kvAdapter: ?db.KvStore = .None
 	let store = match cfg.storeMode {
 		.Memory => {

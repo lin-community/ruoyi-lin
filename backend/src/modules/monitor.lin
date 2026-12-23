@@ -3,7 +3,7 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
-import sprout
+import web_kit
 import std.json
 import xlsx
 
@@ -14,17 +14,17 @@ const JOB_STATUS_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"jobId\",
 const JOB_RUN_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"jobId\"],\"additionalProperties\":false,\"properties\":{\"jobId\":{\"type\":\"integer\"},\"jobGroup\":{\"type\":\"string\",\"maxLength\":64}}}"
 
 /// Builds `/monitor/operlog/*`, `/monitor/logininfor/*`, `/monitor/online/*`, and `/monitor/job/*`.
-pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("MonitorOps", "/monitor")
+pub fun BuildMonitorOpsModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("MonitorOps", "/monitor")
 
 	// ── OperLog ───────────────────────────────────────────────────
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/operlog/list"
 		summary: "List operation audit logs"
 		tag: "OperLog"
 		auth: .RequirePerms(["monitor:operlog:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListOperLogs(ctx.QueryOr("title", ""), ctx.QueryOr("operName", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -37,13 +37,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/operlog/clean"
 		summary: "Clean all operation logs"
 		tag: "OperLog"
 		auth: .RequirePerms(["monitor:operlog:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		(*st).store.CleanOperLogs()
@@ -51,13 +51,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/operlog/:operIds"
 		summary: "Delete operation logs by IDs"
 		tag: "OperLog"
 		auth: .RequirePerms(["monitor:operlog:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("operIds"))
@@ -66,19 +66,19 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/operlog/export"
 		summary: "Export operation logs to XLSX"
 		tag: "OperLog"
 		auth: .RequirePerms(["monitor:operlog:export"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListOperLogs("", "", db.PageQuery{ pageNum: 1; pageSize: 200 })
 		var wb = xlsx.Workbook.New()
 		let sIdx = match wb.AddSheet("OperLogs") {
 			.Ok(idx) => idx
-			.Err(e) => return .Err(sprout.AppError.Internal(e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.Internal(e.ToString()))
 		}
 		_ = wb.SetCell(sIdx, 1, 1, .Str("Oper ID"))
 		_ = wb.SetCell(sIdx, 1, 2, .Str("Trace ID (UUIDv7)"))
@@ -100,13 +100,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// ── LoginInfor ────────────────────────────────────────────────
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/logininfor/list"
 		summary: "List login audit logs"
 		tag: "LoginInfor"
 		auth: .RequirePerms(["monitor:logininfor:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListLoginInfors(ctx.QueryOr("userName", ""), ctx.QueryOr("ipaddr", ""), ctx.QueryOr("status", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -119,13 +119,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/logininfor/unlock/:userName"
 		summary: "Unlock locked account"
 		tag: "LoginInfor"
 		auth: .RequirePerms(["monitor:logininfor:unlock"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		(*st).authSvc.ClearLoginFailures(ctx.Param("userName"))
@@ -133,13 +133,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/logininfor/clean"
 		summary: "Clean all login logs"
 		tag: "LoginInfor"
 		auth: .RequirePerms(["monitor:logininfor:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		(*st).store.CleanLoginInfors()
@@ -147,13 +147,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/logininfor/:infoIds"
 		summary: "Delete login logs by IDs"
 		tag: "LoginInfor"
 		auth: .RequirePerms(["monitor:logininfor:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("infoIds"))
@@ -163,13 +163,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// ── Online Users (`forceLogout` -> JWT jti revocation) ────────
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/online/list"
 		summary: "List online user sessions"
 		tag: "Online"
 		auth: .RequirePerms(["monitor:online:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListOnlineUsers(ctx.QueryOr("userName", ""), ctx.QueryOr("ipaddr", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -182,14 +182,14 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/online/:tokenId"
 		summary: "Force logout online user by revoking JWT jti"
 		tag: "Online"
 		auth: .RequirePerms(["monitor:online:forceLogout"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let tokenId = ctx.Param("tokenId")
@@ -200,13 +200,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// ── Scheduled Jobs (Explicit `cron` whitelist, ZERO reflection/eval) ──
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/job/list"
 		summary: "List scheduled jobs"
 		tag: "Job"
 		auth: .RequirePerms(["monitor:job:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListJobs(ctx.QueryOr("jobName", ""), ctx.QueryOr("jobGroup", ""), ctx.QueryOr("status", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -219,19 +219,19 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/job/targets"
 		summary: "List whitelisted cron job invoke targets"
 		tag: "Job"
 		auth: .RequirePerms(["monitor:job:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		OkData(ctx, db.JStrList((*st).jobReg.AllowedTargets()))
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/job/changeStatus"
 		summary: "Pause or resume a scheduled job"
@@ -239,19 +239,19 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["monitor:job:changeStatus"])
 		bodySchemaJson: JOB_STATUS_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
 		let bm = pair.1
 		let ok = (*st).store.UpdateJobStatus(ObjInt(bm, "jobId", 0), ObjStr(bm, "status", "1"))
-		if !ok { return .Err(sprout.AppError.NotFound("job not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("job not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "定时任务", 2, "job.ChangeStatus", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/job/run"
 		summary: "Trigger a whitelisted scheduled job immediately"
@@ -259,7 +259,7 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["monitor:job:changeStatus"])
 		bodySchemaJson: JOB_RUN_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -267,7 +267,7 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		let jobId = ObjInt(bm, "jobId", 0)
 		let job = match (*st).store.FindJobById(jobId) {
 			.Some(j) => j
-			.None => return .Err(sprout.AppError.NotFound("job not found"))
+			.None => return .Err(web_kit.AppError.NotFound("job not found"))
 		}
 		let log = try (*st).jobReg.RunOnce(job)
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "定时任务", 0, "job.RunOnce", pair.0, 0, "")
@@ -275,28 +275,28 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/job/:jobId"
 		summary: "Get scheduled job by ID"
 		tag: "Job"
 		auth: .RequirePerms(["monitor:job:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let id = match ctx.ParamIntStrict("jobId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid jobId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid jobId"))
 		}
 		match (*st).store.FindJobById(id) {
 			.Some(j) => {
 				OkData(ctx, db.JobToJson(j))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("job not found"))
+			.None => .Err(web_kit.AppError.NotFound("job not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/job"
 		summary: "Create scheduled job (whitelist validated)"
@@ -304,7 +304,7 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["monitor:job:add"])
 		bodySchemaJson: JOB_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -329,7 +329,7 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/job"
 		summary: "Update scheduled job (whitelist validated)"
@@ -337,7 +337,7 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["monitor:job:edit"])
 		bodySchemaJson: JOB_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -356,20 +356,20 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 			status: ObjStr(bm, "status", "0")
 			remark: ObjStr(bm, "remark", "")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("job not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("job not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "定时任务", 2, "job.Update", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/job/:jobIds"
 		summary: "Delete scheduled jobs"
 		tag: "Job"
 		auth: .RequirePerms(["monitor:job:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("jobIds"))
@@ -379,13 +379,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/jobLog/list"
 		summary: "List scheduled job execution logs"
 		tag: "Job"
 		auth: .RequirePerms(["monitor:job:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListJobLogs(ctx.QueryOr("jobName", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -398,13 +398,13 @@ pub fun BuildMonitorOpsModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/jobLog/clean"
 		summary: "Clean scheduled job logs"
 		tag: "Job"
 		auth: .RequirePerms(["monitor:job:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		(*st).store.CleanJobLogs()

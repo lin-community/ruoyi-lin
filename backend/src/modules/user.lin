@@ -5,7 +5,7 @@ import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.json
 import xlsx
 
@@ -32,11 +32,11 @@ fun BuildUserRowsJson(st: ^AppState, users: List[db.SysUser]) -> List[json.JsonV
 	rows
 }
 
-fun ExportUsersWorkbook(st: ^AppState, users: List[db.SysUser]) -> xlsx.Workbook ! sprout.AppError {
+fun ExportUsersWorkbook(st: ^AppState, users: List[db.SysUser]) -> xlsx.Workbook ! web_kit.AppError {
 	var wb = xlsx.Workbook.New()
 	let sheetIdx = match wb.AddSheet("Users") {
 		.Ok(idx) => idx
-		.Err(e) => return .Err(sprout.AppError.Internal("xlsx add sheet failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("xlsx add sheet failed: " + e.ToString()))
 	}
 	let headers = ["User ID", "User Name", "Nick Name", "Department", "Email", "Phone", "Status"]
 	var c: I64 = 0
@@ -64,17 +64,17 @@ fun ExportUsersWorkbook(st: ^AppState, users: List[db.SysUser]) -> xlsx.Workbook
 }
 
 /// Builds the `/system/user` module.
-pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("SystemUser", "/system/user")
+pub fun BuildUserModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("SystemUser", "/system/user")
 
 	// GET /system/user/list
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/list"
 		summary: "List users with 5-level DataScope and pagination"
 		tag: "User"
 		auth: .RequirePerms(["system:user:list"])
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let pq = ParsePageQuery(ctx)
 		try ValidateOptionalOrderBy(pq, db.USER_ORDER_COLS)
@@ -89,13 +89,13 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /system/user/deptTree
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/deptTree"
 		summary: "Get department tree for user management sidebar"
 		tag: "User"
 		auth: .RequirePerms(["system:user:list"])
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let scope = ResolveCallerScope(st, principal)
 		let depts = (*st).store.ListDepts("", "", scope)
@@ -105,18 +105,18 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /system/user/profile
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/profile"
 		summary: "Get current user profile"
 		tag: "User"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let uid = ResolveCallerUserId(st, principal)
 		let u = match (*st).store.FindUserById(uid) {
 			.Some(v) => v
-			.None => return .Err(sprout.AppError.NotFound("user not found"))
+			.None => return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		let dept = (*st).store.FindDeptById(u.deptId)
 		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
@@ -140,7 +140,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// PUT /system/user/profile
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/profile"
 		summary: "Update current user profile"
@@ -148,13 +148,13 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .Authenticated
 		bodySchemaJson: USER_PROFILE_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let uid = ResolveCallerUserId(st, principal)
 		let cur = match (*st).store.FindUserById(uid) {
 			.Some(v) => v
-			.None => return .Err(sprout.AppError.NotFound("user not found"))
+			.None => return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		let pair = try ReadBodyObject(ctx)
 		let bm = pair.1
@@ -170,29 +170,29 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// PUT /system/user/profile/updatePwd
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/profile/updatePwd"
 		summary: "Update current user password"
 		tag: "User"
 		auth: .Authenticated
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let uid = ResolveCallerUserId(st, principal)
 		let cur = match (*st).store.FindUserById(uid) {
 			.Some(v) => v
-			.None => return .Err(sprout.AppError.NotFound("user not found"))
+			.None => return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		let oldPwd = ctx.QueryOr("oldPassword", "")
 		let newPwd = ctx.QueryOr("newPassword", "")
 		if oldPwd.Len() == 0 || newPwd.Len() < 5 {
-			return .Err(sprout.AppError.ValidationFailed("oldPassword and newPassword (>=5 chars) are required"))
+			return .Err(web_kit.AppError.ValidationFailed("oldPassword and newPassword (>=5 chars) are required"))
 		}
 		let vr = security.VerifyDualPrefix(oldPwd, cur.password)
 		if !vr.valid {
-			return .Err(sprout.AppError.ValidationFailed("旧密码错误"))
+			return .Err(web_kit.AppError.ValidationFailed("旧密码错误"))
 		}
 		let newHash = try (*st).pwPolicy.HashArgon2id(newPwd)
 		_ = (*st).store.UpdateUserPassword(uid, newHash)
@@ -202,21 +202,21 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /system/user/authRole/:userId
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/authRole/:userId"
 		summary: "Get assigned and available roles for a user"
 		tag: "User"
 		auth: .RequirePerms(["system:user:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let uid = match ctx.ParamIntStrict("userId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid userId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid userId"))
 		}
 		let u = match (*st).store.FindUserById(uid) {
 			.Some(v) => v
-			.None => return .Err(sprout.AppError.NotFound("user not found"))
+			.None => return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		let dept = (*st).store.FindDeptById(u.deptId)
 		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
@@ -237,14 +237,14 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// PUT /system/user/authRole
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/authRole"
 		summary: "Assign roles to user"
 		tag: "User"
 		auth: .RequirePerms(["system:user:edit"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let uid = match ctx.QueryIntOr("userId", 0) {
@@ -252,12 +252,12 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 			.Err(_) => 0
 		}
 		if uid <= 0 {
-			return .Err(sprout.AppError.ValidationFailed("userId is required"))
+			return .Err(web_kit.AppError.ValidationFailed("userId is required"))
 		}
 		let roleIdsRaw = ctx.QueryOr("roleIds", "")
 		let roleIds = if roleIdsRaw.Len() > 0 { try ParseIdList(roleIdsRaw) } else { List[I64].New() }
 		if !(*st).store.SetUserRoles(uid, roleIds) {
-			return .Err(sprout.AppError.NotFound("user not found"))
+			return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 4, "user.AuthRole", "{}", 0, "")
 		OkMsg(ctx, "操作成功")
@@ -265,14 +265,14 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// POST /system/user/export (real XLSX binary export)
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/export"
 		summary: "Export users to XLSX workbook"
 		tag: "User"
 		auth: .RequirePerms(["system:user:export"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let scope = ResolveCallerScope(st, principal)
 		let page = (*st).store.ListUsers("", "", "", 0, scope, db.PageQuery{ pageNum: 1; pageSize: 200 })
@@ -283,7 +283,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// PUT /system/user/resetPwd
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/resetPwd"
 		summary: "Reset user password"
@@ -291,7 +291,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:user:resetPwd"])
 		bodySchemaJson: USER_RESET_PWD_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -300,7 +300,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 		let pwd = ObjStr(bm, "password", "")
 		let hashed = try (*st).pwPolicy.HashArgon2id(pwd)
 		if !(*st).store.UpdateUserPassword(uid, hashed) {
-			return .Err(sprout.AppError.NotFound("user not found"))
+			return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 2, "user.ResetPwd", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
@@ -308,7 +308,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// PUT /system/user/changeStatus
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/changeStatus"
 		summary: "Change user active status"
@@ -316,7 +316,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:user:edit"])
 		bodySchemaJson: USER_STATUS_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -328,13 +328,13 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /system/user (roles + posts options for add dialog)
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/"
 		summary: "Get available roles and posts for creating a user"
 		tag: "User"
 		auth: .RequirePerms(["system:user:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let roles = (*st).store.AllRoles()
 		let posts = (*st).store.AllPosts()
@@ -360,25 +360,25 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /system/user/:userId
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/:userId"
 		summary: "Get user details by ID"
 		tag: "User"
 		auth: .RequirePerms(["system:user:query"])
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let uid = match ctx.ParamIntStrict("userId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid userId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid userId"))
 		}
 		let u = match (*st).store.FindUserById(uid) {
 			.Some(v) => v
-			.None => return .Err(sprout.AppError.NotFound("user not found"))
+			.None => return .Err(web_kit.AppError.NotFound("user not found"))
 		}
 		let scope = ResolveCallerScope(st, principal)
 		if !db.UserVisibleInScope(u, scope) {
-			return .Err(sprout.AppError.Forbidden("user is outside your data scope"))
+			return .Err(web_kit.AppError.Forbidden("user is outside your data scope"))
 		}
 		let dept = (*st).store.FindDeptById(u.deptId)
 		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
@@ -409,7 +409,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// POST /system/user (Mass Assignment protected + RepeatSubmit + DemoMode + OperLog)
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/"
 		summary: "Create a new user"
@@ -417,7 +417,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:user:add"])
 		bodySchemaJson: USER_CREATE_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -446,7 +446,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// PUT /system/user
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/"
 		summary: "Update an existing user"
@@ -454,7 +454,7 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:user:edit"])
 		bodySchemaJson: USER_UPDATE_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -472,21 +472,21 @@ pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
 			roleIds: ObjIntList(bm, "roleIds")
 			postIds: ObjIntList(bm, "postIds")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("user not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("user not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 2, "user.Update", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
 	// DELETE /system/user/:userIds
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/:userIds"
 		summary: "Soft-delete users by comma-separated IDs"
 		tag: "User"
 		auth: .RequirePerms(["system:user:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("userIds"))

@@ -1,4 +1,4 @@
-//! Comprehensive zero-port `sprout.TestClient` functional test suite covering all 14 RuoYi modules,
+//! Comprehensive zero-port `web_kit.TestClient` functional test suite covering all 14 RuoYi modules,
 //! `BCrypt -> Argon2id` transparent password upgrade, `xlsx` export round-trip, `KvStore` snapshot,
 //! and parameterized `MysqlStore` `sql_builder` verification.
 
@@ -7,7 +7,7 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.encoding
 import std.json
 import std.testing
@@ -26,8 +26,8 @@ fun TestCfg(uploadDir: String, captchaEnabled: Bool, demoMode: Bool) -> RuoyiCon
 	cfg
 }
 
-fun AdminPrincipal() -> sprout.Principal {
-	sprout.Principal{
+fun AdminPrincipal() -> web_kit.Principal {
+	web_kit.Principal{
 		subject: "admin"
 		tenantId: "1"
 		deptId: "103"
@@ -100,7 +100,7 @@ fun TestCaptchaAndBcryptToArgon2TransparentUpgrade(t: ^testing.Test) {
 			return
 		}
 	}
-	let client = sprout.TestClient.New(rt.app)
+	let client = web_kit.TestClient.New(rt.app)
 
 	// 1. Verify GET /captchaImage returns valid PNG base64 + SecureToken256 uuid
 	let capResp = client.Send(MakeJsonReq("GET", "/captchaImage", "", ""))
@@ -116,7 +116,7 @@ fun TestCaptchaAndBcryptToArgon2TransparentUpgrade(t: ^testing.Test) {
 			return
 		}
 	}
-	t.Equal(sprout.DetectUploadMagic(decoded.AsSlice()), sprout.UploadKind.Png, "captcha image must be valid PNG")
+	t.Equal(web_kit.DetectUploadMagic(decoded.AsSlice()), web_kit.UploadKind.Png, "captcha image must be valid PNG")
 
 	// 2. Verify legacy user starts with legacy BCrypt ($2b$) hash
 	let beforeUser = match (*rt.state).store.FindUserByName("legacy") {
@@ -182,7 +182,7 @@ fun TestAll14ModulesCrudAndXlsxExport(t: ^testing.Test) {
 			return
 		}
 	}
-	let admin = sprout.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+	let admin = web_kit.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
 
 	// 1. User CRUD + deptTree + profile + XLSX export round-trip
 	let uList = admin.Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=10", "", ""))
@@ -385,6 +385,6 @@ fun TestKvStoreSnapshotAndMysqlBuilderParameterized(t: ^testing.Test) {
 	}
 	match db.BuildUserListSql("", "", scopeCustom, badPq) {
 		.Ok(_) => t.Assert(false, "SQLi orderByColumn must be rejected")
-		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.ValidationFailed, "SQLi orderBy -> ValidationFailed")
+		.Err(e) => t.Equal(e.kind, web_kit.AppErrorKind.ValidationFailed, "SQLi orderBy -> ValidationFailed")
 	}
 }

@@ -1,7 +1,7 @@
 //! Unified `RuoyiStore` repository dispatching across `MemoryStore` (default CI zero-dep)
 //! and `SqlStore` (`lin-community/db` + `lin-community/orm` for MySQL and PostgreSQL).
 
-import sprout
+import web_kit
 
 /// Unified storage facade injected into all 14 RuoYi-Lin modules, `AuthService`, and `JobRegistry`.
 pub enum RuoyiStore {
@@ -96,7 +96,7 @@ def RuoyiStore {
 		}
 	}
 
-	pub fun CreateUser(self, input: SysUser) -> SysUser ! sprout.AppError {
+	pub fun CreateUser(self, input: SysUser) -> SysUser ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.CreateUser(input)
 			.Sql(s) => s.CreateUser(input)
@@ -113,7 +113,7 @@ def RuoyiStore {
 		}
 	}
 
-	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! sprout.AppError {
+	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.UpdateUserStatus(userId, status)
 			.Sql(s) => s.UpdateUserStatus(userId, status)
@@ -130,7 +130,7 @@ def RuoyiStore {
 		}
 	}
 
-	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.DeleteUsers(ids)
 			.Sql(s) => s.DeleteUsers(ids)
@@ -209,7 +209,7 @@ def RuoyiStore {
 		}
 	}
 
-	pub fun DeleteDept(self, deptId: I64) -> Unit ! sprout.AppError {
+	pub fun DeleteDept(self, deptId: I64) -> Unit ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.DeleteDept(deptId)
 			.Sql(s) => s.DeleteDept(deptId)
@@ -315,7 +315,7 @@ def RuoyiStore {
 		}
 	}
 
-	pub fun DeleteMenu(self, menuId: I64) -> Unit ! sprout.AppError {
+	pub fun DeleteMenu(self, menuId: I64) -> Unit ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.DeleteMenu(menuId)
 			.Sql(s) => s.DeleteMenu(menuId)
@@ -382,14 +382,14 @@ def RuoyiStore {
 		}
 	}
 
-	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! sprout.AppError {
+	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.UpdateRoleStatus(roleId, status)
 			.Sql(s) => s.UpdateRoleStatus(roleId, status)
 		}
 	}
 
-	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		match self {
 			.Memory(m) => m.DeleteRoles(ids)
 			.Sql(s) => s.DeleteRoles(ids)

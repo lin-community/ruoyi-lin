@@ -1,6 +1,6 @@
 //! `MemoryStore` extensions for Dept, Post, Menu, and Role CRUD.
 
-import sprout
+import web_kit
 
 def MemoryStore {
 	// ── Department CRUD ───────────────────────────────────────────
@@ -108,14 +108,14 @@ def MemoryStore {
 		ok
 	}
 
-	pub fun DeleteDept(self, deptId: I64) -> Unit ! sprout.AppError {
+	pub fun DeleteDept(self, deptId: I64) -> Unit ! web_kit.AppError {
 		_ = <-self.lock
 		let st = self.state
 		var i: I64 = 0
 		for i < (*st).depts.Len() {
 			if (*st).depts[i].delFlag == "0" && (*st).depts[i].parentId == deptId {
 				_ = self.lock.TrySend(true)
-				return .Err(sprout.AppError.Conflict("cannot delete department with active child departments"))
+				return .Err(web_kit.AppError.Conflict("cannot delete department with active child departments"))
 			}
 			i += 1
 		}
@@ -290,14 +290,14 @@ def MemoryStore {
 		ok
 	}
 
-	pub fun DeleteMenu(self, menuId: I64) -> Unit ! sprout.AppError {
+	pub fun DeleteMenu(self, menuId: I64) -> Unit ! web_kit.AppError {
 		_ = <-self.lock
 		let st = self.state
 		var i: I64 = 0
 		for i < (*st).menus.Len() {
 			if (*st).menus[i].parentId == menuId {
 				_ = self.lock.TrySend(true)
-				return .Err(sprout.AppError.Conflict("cannot delete menu with child entries"))
+				return .Err(web_kit.AppError.Conflict("cannot delete menu with child entries"))
 			}
 			i += 1
 		}
@@ -438,9 +438,9 @@ def MemoryStore {
 		ok
 	}
 
-	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! sprout.AppError {
+	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! web_kit.AppError {
 		if roleId == 1 {
-			return .Err(sprout.AppError.Forbidden("cannot disable super administrator role"))
+			return .Err(web_kit.AppError.Forbidden("cannot disable super administrator role"))
 		}
 		_ = <-self.lock
 		let st = self.state
@@ -457,13 +457,13 @@ def MemoryStore {
 			i += 1
 		}
 		_ = self.lock.TrySend(true)
-		if !found { return .Err(sprout.AppError.NotFound("role not found")) }
+		if !found { return .Err(web_kit.AppError.NotFound("role not found")) }
 		.Ok(.())
 	}
 
-	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ContainsI64(ids, 1) {
-			return .Err(sprout.AppError.Forbidden("cannot delete super administrator role"))
+			return .Err(web_kit.AppError.Forbidden("cannot delete super administrator role"))
 		}
 		_ = <-self.lock
 		let st = self.state

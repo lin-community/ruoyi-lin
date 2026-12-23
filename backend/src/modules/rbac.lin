@@ -3,7 +3,7 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
-import sprout
+import web_kit
 import std.json
 import xlsx
 
@@ -16,16 +16,16 @@ const ROLE_SCOPE_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"roleId\"
 const ROLE_STATUS_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"roleId\",\"status\"],\"additionalProperties\":false,\"properties\":{\"roleId\":{\"type\":\"integer\"},\"status\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2}}}"
 
 /// Builds `/system/menu/*` routes.
-pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("SystemMenu", "/system/menu")
+pub fun BuildMenuModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("SystemMenu", "/system/menu")
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/list"
 		summary: "List menus"
 		tag: "Menu"
 		auth: .RequirePerms(["system:menu:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let menus = (*st).store.ListMenus(ctx.QueryOr("menuName", ""), ctx.QueryOr("status", ""))
 		let arr = List[json.JsonValue].WithCapacity(menus.Len())
@@ -38,30 +38,30 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/treeselect"
 		summary: "Get menu dropdown tree"
 		tag: "Menu"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let menus = (*st).store.ListMenus("", "0")
 		OkData(ctx, db.JArr(db.BuildMenuTreeNodes(menus, 0, 0)))
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/roleMenuTreeselect/:roleId"
 		summary: "Get role menu tree and checked keys"
 		tag: "Menu"
 		auth: .RequirePerms(["system:role:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let roleId = match ctx.ParamIntStrict("roleId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid roleId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid roleId"))
 		}
 		let menus = (*st).store.ListMenus("", "0")
 		let checked = match (*st).store.FindRoleById(roleId) {
@@ -77,28 +77,28 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/:menuId"
 		summary: "Get menu by ID"
 		tag: "Menu"
 		auth: .RequirePerms(["system:menu:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let id = match ctx.ParamIntStrict("menuId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid menuId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid menuId"))
 		}
 		match (*st).store.FindMenuById(id) {
 			.Some(mn) => {
 				OkData(ctx, db.MenuToJson(mn))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("menu not found"))
+			.None => .Err(web_kit.AppError.NotFound("menu not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/"
 		summary: "Create menu"
@@ -106,7 +106,7 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:menu:add"])
 		bodySchemaJson: MENU_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -135,7 +135,7 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/"
 		summary: "Update menu"
@@ -143,7 +143,7 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:menu:edit"])
 		bodySchemaJson: MENU_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -166,25 +166,25 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 			icon: ObjStr(bm, "icon", "#")
 			remark: ObjStr(bm, "remark", "")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("menu not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("menu not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "菜单管理", 2, "menu.Update", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/:menuId"
 		summary: "Delete menu"
 		tag: "Menu"
 		auth: .RequirePerms(["system:menu:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let id = match ctx.ParamIntStrict("menuId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid menuId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid menuId"))
 		}
 		try (*st).store.DeleteMenu(id)
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "菜单管理", 3, "menu.Delete", "{}", 0, "")
@@ -196,16 +196,16 @@ pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
 }
 
 /// Builds `/system/role/*` routes including 5-level `dataScope` updates and XLSX export.
-pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("SystemRole", "/system/role")
+pub fun BuildRoleModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("SystemRole", "/system/role")
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/list"
 		summary: "List roles paginated"
 		tag: "Role"
 		auth: .RequirePerms(["system:role:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let pq = ParsePageQuery(ctx)
 		try ValidateOptionalOrderBy(pq, db.ROLE_ORDER_COLS)
@@ -220,13 +220,13 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/optionselect"
 		summary: "List all active roles"
 		tag: "Role"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let roles = (*st).store.AllRoles()
 		let arr = List[json.JsonValue].WithCapacity(roles.Len())
@@ -239,17 +239,17 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/deptTree/:roleId"
 		summary: "Get role department tree for custom dataScope"
 		tag: "Role"
 		auth: .RequirePerms(["system:role:query"])
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let roleId = match ctx.ParamIntStrict("roleId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid roleId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid roleId"))
 		}
 		let scope = ResolveCallerScope(st, principal)
 		let depts = (*st).store.ListDepts("", "", scope)
@@ -266,7 +266,7 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/dataScope"
 		summary: "Update role 5-level data scope"
@@ -274,19 +274,19 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:role:edit"])
 		bodySchemaJson: ROLE_SCOPE_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
 		let bm = pair.1
 		let ok = (*st).store.UpdateRoleDataScope(ObjInt(bm, "roleId", 0), ObjStr(bm, "dataScope", "5"), ObjIntList(bm, "deptIds"))
-		if !ok { return .Err(sprout.AppError.NotFound("role not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("role not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 4, "role.DataScope", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/changeStatus"
 		summary: "Change role status"
@@ -294,7 +294,7 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:role:edit"])
 		bodySchemaJson: ROLE_STATUS_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -305,20 +305,20 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/export"
 		summary: "Export roles to XLSX"
 		tag: "Role"
 		auth: .RequirePerms(["system:role:export"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let roles = (*st).store.AllRoles()
 		var wb = xlsx.Workbook.New()
 		let sheetIdx = match wb.AddSheet("Roles") {
 			.Ok(idx) => idx
-			.Err(e) => return .Err(sprout.AppError.Internal(e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.Internal(e.ToString()))
 		}
 		_ = wb.SetCell(sheetIdx, 1, 1, .Str("Role ID"))
 		_ = wb.SetCell(sheetIdx, 1, 2, .Str("Role Name"))
@@ -338,28 +338,28 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/:roleId"
 		summary: "Get role by ID"
 		tag: "Role"
 		auth: .RequirePerms(["system:role:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let id = match ctx.ParamIntStrict("roleId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid roleId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid roleId"))
 		}
 		match (*st).store.FindRoleById(id) {
 			.Some(r) => {
 				OkData(ctx, db.RoleToJson(r))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("role not found"))
+			.None => .Err(web_kit.AppError.NotFound("role not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/"
 		summary: "Create role"
@@ -367,7 +367,7 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:role:add"])
 		bodySchemaJson: ROLE_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -391,7 +391,7 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/"
 		summary: "Update role"
@@ -399,7 +399,7 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:role:edit"])
 		bodySchemaJson: ROLE_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -415,20 +415,20 @@ pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
 			menuIds: ObjIntList(bm, "menuIds")
 			deptIds: ObjIntList(bm, "deptIds")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("role not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("role not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 2, "role.Update", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/:roleIds"
 		summary: "Delete roles by IDs"
 		tag: "Role"
 		auth: .RequirePerms(["system:role:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("roleIds"))

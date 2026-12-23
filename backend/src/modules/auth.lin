@@ -5,7 +5,7 @@ import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.json
 import std.time
 
@@ -30,18 +30,18 @@ fun RecordLoginAttempt(st: ^AppState, userName: String, ip: String, status: Stri
 	})
 }
 
-/// Registers the RuoYi authentication & session endpoints on `SproutApp`.
-pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("Auth", "")
+/// Registers the RuoYi authentication & session endpoints on `web_kit.App`.
+pub fun BuildAuthModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("Auth", "")
 
 	// GET /captchaImage
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/captchaImage"
 		summary: "Generate PNG captcha image"
 		tag: "Auth"
 		auth: .Public
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let out: Map[String, json.JsonValue] = [:]
 		out.Set("code", db.JInt(200))
@@ -57,14 +57,14 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// POST /login (captcha + brute-force lockout + dual-prefix BCrypt->Argon2id upgrade + JWT)
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/login"
 		summary: "Authenticate user and issue JWT token"
 		tag: "Auth"
 		auth: .Public
 		bodySchemaJson: LOGIN_BODY_SCHEMA
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let pair = try ReadBodyObject(ctx)
 		let bodyMap = pair.1
@@ -79,7 +79,7 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 
 		if !(*st).authSvc.AllowLoginAttempt(ip) {
 			RecordLoginAttempt(st, username, ip, "1", "IP login rate limit exceeded")
-			return .Err(sprout.AppError.RateLimited("too many login attempts from this IP"))
+			return .Err(web_kit.AppError.RateLimited("too many login attempts from this IP"))
 		}
 
 		if (*st).captchaEnabled {
@@ -94,7 +94,7 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 
 		if (*st).authSvc.IsAccountLocked(username) {
 			RecordLoginAttempt(st, username, ip, "1", "account locked due to repeated failures")
-			return .Err(sprout.AppError.WithStatus(.Forbidden, 423, "密码输入错误次数过多，账号已锁定 10 分钟"))
+			return .Err(web_kit.AppError.WithStatus(.Forbidden, 423, "密码输入错误次数过多，账号已锁定 10 分钟"))
 		}
 
 		let userOpt = (*st).store.FindUserByName(username)
@@ -103,20 +103,20 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 			.None => {
 				_ = (*st).authSvc.RecordLoginFailure(username)
 				RecordLoginAttempt(st, username, ip, "1", "invalid username or password")
-				return .Err(sprout.AppError.Unauthorized("用户不存在/密码错误"))
+				return .Err(web_kit.AppError.Unauthorized("用户不存在/密码错误"))
 			}
 		}
 
 		if u.status != "0" {
 			RecordLoginAttempt(st, username, ip, "1", "account disabled")
-			return .Err(sprout.AppError.Forbidden("对不起，您的账号已被停用"))
+			return .Err(web_kit.AppError.Forbidden("对不起，您的账号已被停用"))
 		}
 
 		let verify = security.VerifyDualPrefix(password, u.password)
 		if !verify.valid {
 			let fails = (*st).authSvc.RecordLoginFailure(username)
 			RecordLoginAttempt(st, username, ip, "1", "password mismatch (" + fails.ToString() + ")")
-			return .Err(sprout.AppError.Unauthorized("用户不存在/密码错误"))
+			return .Err(web_kit.AppError.Unauthorized("用户不存在/密码错误"))
 		}
 
 		// Transparent BCrypt ($2a$/$2b$) -> Argon2id ($argon2id$) migration on successful login!
@@ -156,13 +156,13 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// POST /logout (revokes current JWT jti in blacklist cache)
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/logout"
 		summary: "Logout and revoke JWT session"
 		tag: "Auth"
 		auth: .Public
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		if let .Some(pair) = (*st).authSvc.VerifyRequestToken(ctx) {
 			try (*st).authSvc.RevokeJti(pair.1)
@@ -172,18 +172,18 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /getInfo
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/getInfo"
 		summary: "Get current authenticated user info, roles, and permissions"
 		tag: "Auth"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let uid = ResolveCallerUserId(st, principal)
 		let u = match (*st).store.FindUserById(uid) {
 			.Some(user) => user
-			.None => return .Err(sprout.AppError.Unauthorized("user session not found"))
+			.None => return .Err(web_kit.AppError.Unauthorized("user session not found"))
 		}
 		let dept = (*st).store.FindDeptById(u.deptId)
 		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
@@ -204,13 +204,13 @@ pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// GET /getRouters
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/getRouters"
 		summary: "Get dynamic menu routers for current user"
 		tag: "Auth"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let uid = ResolveCallerUserId(st, principal)
 		let menus = (*st).store.GetMenusForUser(uid)

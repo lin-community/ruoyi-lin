@@ -3,7 +3,7 @@
 
 import cache
 import redis
-import sprout
+import web_kit
 import std.strings
 import std.time
 
@@ -45,11 +45,11 @@ fun ParseHostPort(addr: String) -> struct(String, I64) {
 
 def CacheService {
 	/// Creates a zero-dependency in-memory `CacheService` using `cache.Cache`.
-	pub fun NewMemory(capacity: I64) -> CacheService ! sprout.AppError {
+	pub fun NewMemory(capacity: I64) -> CacheService ! web_kit.AppError {
 		let cap = if capacity < 64 { 4096 } else { capacity }
 		let c = match cache.Cache[String].New(cache.CacheOptions.TinyLfu(cap)) {
 			.Ok(v) => v
-			.Err(e) => return .Err(sprout.AppError.InvalidConfig("cache init failed: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.InvalidConfig("cache init failed: " + e.ToString()))
 		}
 		let lock = Channel[Bool].New(1)
 		_ = lock.TrySend(true)
@@ -63,7 +63,7 @@ def CacheService {
 	}
 
 	/// Creates a `CacheService` backed by a `redis.Pool` (with local fallback cache for metrics).
-	pub fun NewRedis(addr: String, password: String) -> CacheService ! sprout.AppError {
+	pub fun NewRedis(addr: String, password: String) -> CacheService ! web_kit.AppError {
 		let base = try CacheService.NewMemory(4096)
 		let hp = ParseHostPort(addr)
 		var clientOpts = redis.Options.Default()
@@ -73,7 +73,7 @@ def CacheService {
 		let poolOpts = redis.PoolOptions{ client: clientOpts; maxOpen: 8; waitTimeoutMs: 2000 }
 		let pool = match redis.Pool.Open(poolOpts) {
 			.Ok(p) => p
-			.Err(e) => return .Err(sprout.AppError.Internal("redis pool open failed: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.Internal("redis pool open failed: " + e.ToString()))
 		}
 		.Ok(CacheService{
 			mem: base.mem
@@ -84,7 +84,7 @@ def CacheService {
 		})
 	}
 
-	pub fun Set(self, key: String, val: String, ttlMs: I64) -> Unit ! sprout.AppError {
+	pub fun Set(self, key: String, val: String, ttlMs: I64) -> Unit ! web_kit.AppError {
 		if let .Some(pool) = self.redisPool {
 			let res = pool.WithClient((c: ^redis.Client) => {
 				if ttlMs > 0 {
@@ -95,12 +95,12 @@ def CacheService {
 			})
 			match res {
 				.Ok(_) => {}
-				.Err(e) => return .Err(sprout.AppError.Internal("redis set failed: " + e.ToString()))
+				.Err(e) => return .Err(web_kit.AppError.Internal("redis set failed: " + e.ToString()))
 			}
 		}
 		match self.mem.Set(key, val, ttlMs) {
 			.Ok(_) => {}
-			.Err(e) => return .Err(sprout.AppError.Internal("cache set failed: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.Internal("cache set failed: " + e.ToString()))
 		}
 		_ = <-self.lock
 		(*self.keyIndex).keys.Set(key, true)

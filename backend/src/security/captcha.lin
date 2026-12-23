@@ -5,7 +5,7 @@
 //! a 256-bit CSPRNG `SecureToken256` token key.
 
 import grove.img
-import sprout
+import web_kit
 import std.encoding
 import std.rand
 
@@ -21,11 +21,11 @@ pub struct CaptchaImage {
 }
 
 /// Generates a 4-character captcha PNG image using `grove.img` and stores the answer single-use.
-pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! sprout.AppError {
-	let uuid = try sprout.SecureToken256()
+pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! web_kit.AppError {
+	let uuid = try web_kit.SecureToken256()
 	let rnd = match rand.RandomBytes(16) {
 		.Ok(b) => b
-		.Err(_) => return .Err(sprout.AppError.Internal("failed to read CSPRNG bytes for captcha"))
+		.Err(_) => return .Err(web_kit.AppError.Internal("failed to read CSPRNG bytes for captcha"))
 	}
 
 	let sb = StringBuilder.WithCapacity(4)
@@ -39,7 +39,7 @@ pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! sprout.AppError {
 
 	var canvas = match img.Canvas.New(128, 42, img.Color.Rgb(248u8, 250u8, 252u8)) {
 		.Ok(c) => c
-		.Err(e) => return .Err(sprout.AppError.Internal("captcha canvas failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("captcha canvas failed: " + e.ToString()))
 	}
 	canvas.FillLinearGradient(0, 0, 128, 42, img.Color.Rgb(240u8, 249u8, 255u8), img.Color.Rgb(224u8, 242u8, 254u8), true)
 
@@ -66,11 +66,11 @@ pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! sprout.AppError {
 
 	let image = match canvas.IntoImage() {
 		.Ok(im) => im
-		.Err(e) => return .Err(sprout.AppError.Internal("captcha image build failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("captcha image build failed: " + e.ToString()))
 	}
 	let pngBytes = match image.Encode(.Png) {
 		.Ok(bs) => bs
-		.Err(e) => return .Err(sprout.AppError.Internal("captcha png encode failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("captcha png encode failed: " + e.ToString()))
 	}
 	let b64 = encoding.Base64Encode(pngBytes.AsSlice())
 
@@ -79,19 +79,19 @@ pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! sprout.AppError {
 }
 
 /// Validates and immediately consumes a single-use captcha answer (case-insensitive).
-pub fun VerifyAndConsumeCaptcha(cs: CacheService, uuid: String, code: String) -> Unit ! sprout.AppError {
+pub fun VerifyAndConsumeCaptcha(cs: CacheService, uuid: String, code: String) -> Unit ! web_kit.AppError {
 	if uuid.Len() == 0 || code.Len() == 0 {
-		return .Err(sprout.AppError.ValidationFailed("captcha code and uuid are required"))
+		return .Err(web_kit.AppError.ValidationFailed("captcha code and uuid are required"))
 	}
 	let key = CAPTCHA_PREFIX + uuid
 	let expected = match cs.Get(key) {
 		.Some(v) => v
-		.None => return .Err(sprout.AppError.ValidationFailed("captcha expired or invalid"))
+		.None => return .Err(web_kit.AppError.ValidationFailed("captcha expired or invalid"))
 	}
 	// Single-use: consume immediately regardless of match to prevent replay.
 	_ = cs.Delete(key)
 	if code.Trim().ToAsciiLower() != expected {
-		return .Err(sprout.AppError.ValidationFailed("captcha code mismatch"))
+		return .Err(web_kit.AppError.ValidationFailed("captcha code mismatch"))
 	}
 	.Ok(.())
 }

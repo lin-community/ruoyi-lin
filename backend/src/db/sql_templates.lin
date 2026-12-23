@@ -5,13 +5,13 @@
 
 import db
 import orm
-import sprout
+import web_kit
 import sql_builder
 
 pub const RUOYI_SQL_TEMPLATES: String = "-- name: FindUserRoleIds :many\nSELECT role_id FROM sys_user_role WHERE user_id = :user_id\n\n-- name: FindUserPostIds :many\nSELECT post_id FROM sys_user_post WHERE user_id = :user_id\n\n-- name: FindRoleMenuIds :many\nSELECT menu_id FROM sys_role_menu WHERE role_id = :role_id\n\n-- name: FindRoleDeptIds :many\nSELECT dept_id FROM sys_role_dept WHERE role_id = :role_id\n\n-- name: DeleteUserRoles :exec\nDELETE FROM sys_user_role WHERE user_id = :user_id\n\n-- name: InsertUserRole :exec\nINSERT INTO sys_user_role (user_id, role_id) VALUES (:user_id, :role_id)\n\n-- name: DeleteUserPosts :exec\nDELETE FROM sys_user_post WHERE user_id = :user_id\n\n-- name: InsertUserPost :exec\nINSERT INTO sys_user_post (user_id, post_id) VALUES (:user_id, :post_id)\n\n-- name: DeleteRoleMenus :exec\nDELETE FROM sys_role_menu WHERE role_id = :role_id\n\n-- name: InsertRoleMenu :exec\nINSERT INTO sys_role_menu (role_id, menu_id) VALUES (:role_id, :menu_id)\n\n-- name: DeleteRoleDepts :exec\nDELETE FROM sys_role_dept WHERE role_id = :role_id\n\n-- name: InsertRoleDept :exec\nINSERT INTO sys_role_dept (role_id, dept_id) VALUES (:role_id, :dept_id)\n\n-- name: CleanOperLogs :exec\nDELETE FROM sys_oper_log\n\n-- name: CleanLoginInfors :exec\nDELETE FROM sys_logininfor\n\n-- name: CleanJobLogs :exec\nDELETE FROM sys_job_log\n"
 
 /// Parses and returns the named SQL template map via `orm.ParseSqlQueries`.
-pub fun LoadSqlTemplates() -> Map[String, orm.ParsedSqlQuery] ! sprout.AppError {
+pub fun LoadSqlTemplates() -> Map[String, orm.ParsedSqlQuery] ! web_kit.AppError {
 	let parsed = match orm.ParseSqlQueries(RUOYI_SQL_TEMPLATES) {
 		.Ok(list) => list
 		.Err(e) => return .Err(MapOrmErr(e))
@@ -27,10 +27,10 @@ pub fun LoadSqlTemplates() -> Map[String, orm.ParsedSqlQuery] ! sprout.AppError 
 }
 
 /// Compiles a named `orm.ParsedSqlQuery` template for `dialect` using bound parameters.
-pub fun CompileNamedSql(templates: Map[String, orm.ParsedSqlQuery], name: String, dialect: db.DbDialect, bound: Map[String, db.DbValue]) -> sql_builder.BuiltSql ! sprout.AppError {
+pub fun CompileNamedSql(templates: Map[String, orm.ParsedSqlQuery], name: String, dialect: db.DbDialect, bound: Map[String, db.DbValue]) -> sql_builder.BuiltSql ! web_kit.AppError {
 	let q = match templates.Get(name) {
 		.Some(v) => v
-		.None => return .Err(sprout.AppError.Internal("missing SQL template: " + name))
+		.None => return .Err(web_kit.AppError.Internal("missing SQL template: " + name))
 	}
 	match orm.CompileSqlQuery(q, dialect, bound) {
 		.Ok(built) => .Ok(built)
@@ -39,7 +39,7 @@ pub fun CompileNamedSql(templates: Map[String, orm.ParsedSqlQuery], name: String
 }
 
 /// Executes a named `:many` SQL template with bound parameters.
-pub fun QueryNamed(database: db.Database, templates: Map[String, orm.ParsedSqlQuery], name: String, bound: Map[String, db.DbValue]) -> db.QueryResult ! sprout.AppError {
+pub fun QueryNamed(database: db.Database, templates: Map[String, orm.ParsedSqlQuery], name: String, bound: Map[String, db.DbValue]) -> db.QueryResult ! web_kit.AppError {
 	let built = try CompileNamedSql(templates, name, database.Dialect(), bound)
 	match database.QueryBuilt(built) {
 		.Ok(res) => .Ok(res)
@@ -48,7 +48,7 @@ pub fun QueryNamed(database: db.Database, templates: Map[String, orm.ParsedSqlQu
 }
 
 /// Executes a named `:exec` SQL template with bound parameters.
-pub fun ExecNamed(database: db.Database, templates: Map[String, orm.ParsedSqlQuery], name: String, bound: Map[String, db.DbValue]) -> db.ExecResult ! sprout.AppError {
+pub fun ExecNamed(database: db.Database, templates: Map[String, orm.ParsedSqlQuery], name: String, bound: Map[String, db.DbValue]) -> db.ExecResult ! web_kit.AppError {
 	let built = try CompileNamedSql(templates, name, database.Dialect(), bound)
 	match database.ExecBuilt(built) {
 		.Ok(res) => .Ok(res)

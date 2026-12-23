@@ -6,7 +6,7 @@
 import cron
 import ruoyi_backend.db
 import ruoyi_backend.security
-import sprout
+import web_kit
 import std.time
 import ulid
 
@@ -71,18 +71,18 @@ def JobRegistry {
 	}
 
 	/// Validates both `invokeTarget` (whitelist) and `cronExpression` (strict cron parser).
-	pub fun ValidateJobSpec(self, invokeTarget: String, cronExpression: String) -> Unit ! sprout.AppError {
+	pub fun ValidateJobSpec(self, invokeTarget: String, cronExpression: String) -> Unit ! web_kit.AppError {
 		if !self.IsWhitelisted(invokeTarget) {
-			return .Err(sprout.AppError.ValidationFailed("invokeTarget is not in explicit cron whitelist: " + invokeTarget))
+			return .Err(web_kit.AppError.ValidationFailed("invokeTarget is not in explicit cron whitelist: " + invokeTarget))
 		}
 		match cron.Parse(cronExpression) {
 			.Ok(_) => .Ok(.())
-			.Err(e) => .Err(sprout.AppError.ValidationFailed("invalid cron expression: " + e.ToString()))
+			.Err(e) => .Err(web_kit.AppError.ValidationFailed("invalid cron expression: " + e.ToString()))
 		}
 	}
 
 	/// Starts the background `cron.Scheduler` loop for live server mode.
-	pub fun Start(self) -> Unit ! sprout.AppError {
+	pub fun Start(self) -> Unit ! web_kit.AppError {
 		let page = self.store.ListJobs("", "", "0", db.PageQuery{ pageNum: 1; pageSize: 100 })
 		var i: I64 = 0
 		for i < page.rows.Len() {
@@ -94,16 +94,16 @@ def JobRegistry {
 		}
 		match self.scheduler.Start() {
 			.Ok(_) => .Ok(.())
-			.Err(e) => .Err(sprout.AppError.Internal("failed to start cron scheduler: " + e.ToString()))
+			.Err(e) => .Err(web_kit.AppError.Internal("failed to start cron scheduler: " + e.ToString()))
 		}
 	}
 
 	/// Executes a whitelisted job immediately once and records a `SysJobLog` with ULID `runId`.
-	pub fun RunOnce(self, job: db.SysJob) -> db.SysJobLog ! sprout.AppError {
+	pub fun RunOnce(self, job: db.SysJob) -> db.SysJobLog ! web_kit.AppError {
 		let fnOpt = self.handlers.Get(job.invokeTarget)
 		let fn = match fnOpt {
 			.Some(f) => f
-			.None => return .Err(sprout.AppError.ValidationFailed("invokeTarget is not in explicit cron whitelist: " + job.invokeTarget))
+			.None => return .Err(web_kit.AppError.ValidationFailed("invokeTarget is not in explicit cron whitelist: " + job.invokeTarget))
 		}
 		// Execute job handler strictly outside locks (P8).
 		fn()

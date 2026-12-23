@@ -1,13 +1,13 @@
 //! `SqlStore` extensions for Dict Type, Dict Data, Config, and Notice CRUD.
 
 import orm
-import sprout
+import web_kit
 import sql_builder
 
 def SqlStore {
 	// ── Dict Type & Data CRUD ─────────────────────────────────────
 
-	pub fun ListDictTypes(self, dictName: String, dictType: String, status: String, pq: PageQuery) -> PageResult[SysDictType] ! sprout.AppError {
+	pub fun ListDictTypes(self, dictName: String, dictType: String, status: String, pq: PageQuery) -> PageResult[SysDictType] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_dict_type")
 		if dictName.Len() > 0 {
 			w = w.Like("dict_name", LikePattern(dictName))
@@ -30,14 +30,14 @@ def SqlStore {
 		.Ok(PageResult[SysDictType].Of(rows, total))
 	}
 
-	pub fun FindDictTypeById(self, dictId: I64) -> ?SysDictType ! sprout.AppError {
+	pub fun FindDictTypeById(self, dictId: I64) -> ?SysDictType ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_dict_type").EqInt("dict_id", dictId).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
 		.Ok(.Some(RowToDictType(res.rows[0])))
 	}
 
-	pub fun CreateDictType(self, input: SysDictType) -> SysDictType ! sprout.AppError {
+	pub fun CreateDictType(self, input: SysDictType) -> SysDictType ! web_kit.AppError {
 		let cols = ["dict_name", "dict_type", "status", "create_by", "remark"]
 		let vals = [sql_builder.SqlParam.Text(input.dictName), sql_builder.SqlParam.Text(input.dictType), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
 		let res = try ExecInsert(self.database, "sys_dict_type", cols, vals)
@@ -46,20 +46,20 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun UpdateDictType(self, patch: SysDictType) -> Bool ! sprout.AppError {
+	pub fun UpdateDictType(self, patch: SysDictType) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_dict_type").EqInt("dict_id", patch.dictId).SetText("dict_name", patch.dictName).SetText("dict_type", patch.dictType).SetText("status", patch.status).SetText("remark", patch.remark)
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun DeleteDictTypes(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteDictTypes(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_dict_type").InInts("dict_id", ids)
 		_ = try ExecDeleteWrapper(self.database, w)
 		.Ok(.())
 	}
 
-	pub fun ListDictData(self, dictType: String, dictLabel: String, status: String, pq: PageQuery) -> PageResult[SysDictData] ! sprout.AppError {
+	pub fun ListDictData(self, dictType: String, dictLabel: String, status: String, pq: PageQuery) -> PageResult[SysDictData] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_dict_data")
 		if dictType.Len() > 0 {
 			w = w.EqText("dict_type", dictType)
@@ -82,7 +82,7 @@ def SqlStore {
 		.Ok(PageResult[SysDictData].Of(rows, total))
 	}
 
-	pub fun ListDictDataByType(self, dictType: String) -> List[SysDictData] ! sprout.AppError {
+	pub fun ListDictDataByType(self, dictType: String) -> List[SysDictData] ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_dict_data").EqText("dict_type", dictType).EqText("status", "0").OrderByAllowed("dict_sort", false, DICT_DATA_ORDER_COLS)
 		let res = try ExecSelectWrapper(self.database, w)
 		let out = List[SysDictData].WithCapacity(res.rows.Len())
@@ -94,14 +94,14 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun FindDictDataByCode(self, dictCode: I64) -> ?SysDictData ! sprout.AppError {
+	pub fun FindDictDataByCode(self, dictCode: I64) -> ?SysDictData ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_dict_data").EqInt("dict_code", dictCode).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
 		.Ok(.Some(RowToDictData(res.rows[0])))
 	}
 
-	pub fun CreateDictData(self, input: SysDictData) -> SysDictData ! sprout.AppError {
+	pub fun CreateDictData(self, input: SysDictData) -> SysDictData ! web_kit.AppError {
 		let cols = ["dict_sort", "dict_label", "dict_value", "dict_type", "css_class", "list_class", "is_default", "status", "create_by", "remark"]
 		let vals = [sql_builder.SqlParam.Int(input.dictSort), sql_builder.SqlParam.Text(input.dictLabel), sql_builder.SqlParam.Text(input.dictValue), sql_builder.SqlParam.Text(input.dictType), sql_builder.SqlParam.Text(input.cssClass), sql_builder.SqlParam.Text(input.listClass), sql_builder.SqlParam.Text(input.isDefault), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
 		let res = try ExecInsert(self.database, "sys_dict_data", cols, vals)
@@ -110,13 +110,13 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun UpdateDictData(self, patch: SysDictData) -> Bool ! sprout.AppError {
+	pub fun UpdateDictData(self, patch: SysDictData) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_dict_data").EqInt("dict_code", patch.dictCode).SetInt("dict_sort", patch.dictSort).SetText("dict_label", patch.dictLabel).SetText("dict_value", patch.dictValue).SetText("dict_type", patch.dictType).SetText("css_class", patch.cssClass).SetText("list_class", patch.listClass).SetText("is_default", patch.isDefault).SetText("status", patch.status).SetText("remark", patch.remark)
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun DeleteDictData(self, codes: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteDictData(self, codes: List[I64]) -> Unit ! web_kit.AppError {
 		if codes.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_dict_data").InInts("dict_code", codes)
 		_ = try ExecDeleteWrapper(self.database, w)
@@ -125,7 +125,7 @@ def SqlStore {
 
 	// ── Config & Notice CRUD ──────────────────────────────────────
 
-	pub fun ListConfigs(self, configName: String, configKey: String, configType: String, pq: PageQuery) -> PageResult[SysConfig] ! sprout.AppError {
+	pub fun ListConfigs(self, configName: String, configKey: String, configType: String, pq: PageQuery) -> PageResult[SysConfig] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_config")
 		if configName.Len() > 0 {
 			w = w.Like("config_name", LikePattern(configName))
@@ -148,21 +148,21 @@ def SqlStore {
 		.Ok(PageResult[SysConfig].Of(rows, total))
 	}
 
-	pub fun FindConfigById(self, configId: I64) -> ?SysConfig ! sprout.AppError {
+	pub fun FindConfigById(self, configId: I64) -> ?SysConfig ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_config").EqInt("config_id", configId).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
 		.Ok(.Some(RowToConfig(res.rows[0])))
 	}
 
-	pub fun FindConfigValueByKey(self, configKey: String) -> ?String ! sprout.AppError {
+	pub fun FindConfigValueByKey(self, configKey: String) -> ?String ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_config").Select(["config_value"]).EqText("config_key", configKey).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
 		.Ok(.Some(RowStr(res.rows[0], "config_value", "")))
 	}
 
-	pub fun CreateConfig(self, input: SysConfig) -> SysConfig ! sprout.AppError {
+	pub fun CreateConfig(self, input: SysConfig) -> SysConfig ! web_kit.AppError {
 		let cols = ["config_name", "config_key", "config_value", "config_type", "create_by", "remark"]
 		let vals = [sql_builder.SqlParam.Text(input.configName), sql_builder.SqlParam.Text(input.configKey), sql_builder.SqlParam.Text(input.configValue), sql_builder.SqlParam.Text(input.configType), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
 		let res = try ExecInsert(self.database, "sys_config", cols, vals)
@@ -171,20 +171,20 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun UpdateConfig(self, patch: SysConfig) -> Bool ! sprout.AppError {
+	pub fun UpdateConfig(self, patch: SysConfig) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_config").EqInt("config_id", patch.configId).SetText("config_name", patch.configName).SetText("config_key", patch.configKey).SetText("config_value", patch.configValue).SetText("config_type", patch.configType).SetText("remark", patch.remark)
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun DeleteConfigs(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteConfigs(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_config").InInts("config_id", ids)
 		_ = try ExecDeleteWrapper(self.database, w)
 		.Ok(.())
 	}
 
-	pub fun ListNotices(self, noticeTitle: String, noticeType: String, createBy: String, pq: PageQuery) -> PageResult[SysNotice] ! sprout.AppError {
+	pub fun ListNotices(self, noticeTitle: String, noticeType: String, createBy: String, pq: PageQuery) -> PageResult[SysNotice] ! web_kit.AppError {
 		var w = orm.QueryWrapper.New("sys_notice")
 		if noticeTitle.Len() > 0 {
 			w = w.Like("notice_title", LikePattern(noticeTitle))
@@ -207,14 +207,14 @@ def SqlStore {
 		.Ok(PageResult[SysNotice].Of(rows, total))
 	}
 
-	pub fun FindNoticeById(self, noticeId: I64) -> ?SysNotice ! sprout.AppError {
+	pub fun FindNoticeById(self, noticeId: I64) -> ?SysNotice ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_notice").EqInt("notice_id", noticeId).Page(orm.PageRequest.New(1, 1))
 		let res = try ExecSelectWrapper(self.database, w)
 		if res.rows.Len() == 0 { return .Ok(.None) }
 		.Ok(.Some(RowToNotice(res.rows[0])))
 	}
 
-	pub fun CreateNotice(self, input: SysNotice) -> SysNotice ! sprout.AppError {
+	pub fun CreateNotice(self, input: SysNotice) -> SysNotice ! web_kit.AppError {
 		let cols = ["notice_title", "notice_type", "notice_content", "status", "create_by", "remark"]
 		let vals = [sql_builder.SqlParam.Text(input.noticeTitle), sql_builder.SqlParam.Text(input.noticeType), sql_builder.SqlParam.Text(input.noticeContent), sql_builder.SqlParam.Text(input.status), sql_builder.SqlParam.Text(input.createBy), sql_builder.SqlParam.Text(input.remark)]
 		let res = try ExecInsert(self.database, "sys_notice", cols, vals)
@@ -223,13 +223,13 @@ def SqlStore {
 		.Ok(out)
 	}
 
-	pub fun UpdateNotice(self, patch: SysNotice) -> Bool ! sprout.AppError {
+	pub fun UpdateNotice(self, patch: SysNotice) -> Bool ! web_kit.AppError {
 		let w = orm.QueryWrapper.New("sys_notice").EqInt("notice_id", patch.noticeId).SetText("notice_title", patch.noticeTitle).SetText("notice_type", patch.noticeType).SetText("notice_content", patch.noticeContent).SetText("status", patch.status).SetText("remark", patch.remark)
 		let res = try ExecUpdateWrapper(self.database, w)
 		.Ok(res.rowsAffected > 0)
 	}
 
-	pub fun DeleteNotices(self, ids: List[I64]) -> Unit ! sprout.AppError {
+	pub fun DeleteNotices(self, ids: List[I64]) -> Unit ! web_kit.AppError {
 		if ids.Len() == 0 { return .Ok(.()) }
 		let w = orm.QueryWrapper.New("sys_notice").InInts("notice_id", ids)
 		_ = try ExecDeleteWrapper(self.database, w)

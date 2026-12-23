@@ -4,7 +4,7 @@
 import grove.web
 import ruoyi_backend.db
 import ruoyi_backend.middleware
-import sprout
+import web_kit
 import std.json
 
 const DICT_TYPE_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"dictName\",\"dictType\"],\"additionalProperties\":false,\"properties\":{\"dictId\":{\"type\":\"integer\"},\"dictName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100},\"dictType\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100},\"status\":{\"type\":\"string\",\"maxLength\":2},\"remark\":{\"type\":\"string\",\"maxLength\":500}}}"
@@ -16,16 +16,16 @@ const CONFIG_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"configN
 const NOTICE_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"noticeTitle\",\"noticeType\"],\"additionalProperties\":false,\"properties\":{\"noticeId\":{\"type\":\"integer\"},\"noticeTitle\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100},\"noticeType\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2},\"noticeContent\":{\"type\":\"string\",\"maxLength\":8192},\"status\":{\"type\":\"string\",\"maxLength\":2},\"remark\":{\"type\":\"string\",\"maxLength\":255}}}"
 
 /// Builds `/system/dict/type/*` and `/system/dict/data/*` routes.
-pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("SystemDict", "/system/dict")
+pub fun BuildDictModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("SystemDict", "/system/dict")
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/type/list"
 		summary: "List dictionary types"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListDictTypes(ctx.QueryOr("dictName", ""), ctx.QueryOr("dictType", ""), ctx.QueryOr("status", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -38,13 +38,13 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/type/optionselect"
 		summary: "Get all dictionary types"
 		tag: "Dict"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListDictTypes("", "", "0", db.PageQuery{ pageNum: 1; pageSize: 200 })
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -57,41 +57,41 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/type/refreshCache"
 		summary: "Refresh dictionary cache"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		_ = (*st).cacheSvc.DeleteByPrefix("sys_dict:")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/type/:dictId"
 		summary: "Get dictionary type by ID"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let id = match ctx.ParamIntStrict("dictId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid dictId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid dictId"))
 		}
 		match (*st).store.FindDictTypeById(id) {
 			.Some(dt) => {
 				OkData(ctx, db.DictTypeToJson(dt))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("dict type not found"))
+			.None => .Err(web_kit.AppError.NotFound("dict type not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/type"
 		summary: "Create dictionary type"
@@ -99,7 +99,7 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:dict:add"])
 		bodySchemaJson: DICT_TYPE_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -117,7 +117,7 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/type"
 		summary: "Update dictionary type"
@@ -125,7 +125,7 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:dict:edit"])
 		bodySchemaJson: DICT_TYPE_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -137,20 +137,20 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 			status: ObjStr(bm, "status", "0")
 			remark: ObjStr(bm, "remark", "")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("dict type not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("dict type not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "字典类型", 2, "dict.UpdateType", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/type/:dictIds"
 		summary: "Delete dictionary types"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("dictIds"))
@@ -161,13 +161,13 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 	})
 
 	// Dict Data
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/data/list"
 		summary: "List dictionary data"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListDictData(ctx.QueryOr("dictType", ""), ctx.QueryOr("dictLabel", ""), ctx.QueryOr("status", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -180,13 +180,13 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/data/type/:dictType"
 		summary: "Get dictionary data items by type"
 		tag: "Dict"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let dtype = ctx.Param("dictType")
 		let items = (*st).store.ListDictDataByType(dtype)
@@ -202,28 +202,28 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/data/:dictCode"
 		summary: "Get dictionary data by code"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let code = match ctx.ParamIntStrict("dictCode") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid dictCode"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid dictCode"))
 		}
 		match (*st).store.FindDictDataByCode(code) {
 			.Some(dd) => {
 				OkData(ctx, db.DictDataToJson(dd))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("dict data not found"))
+			.None => .Err(web_kit.AppError.NotFound("dict data not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/data"
 		summary: "Create dictionary data"
@@ -231,7 +231,7 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:dict:add"])
 		bodySchemaJson: DICT_DATA_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -255,7 +255,7 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/data"
 		summary: "Update dictionary data"
@@ -263,7 +263,7 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:dict:edit"])
 		bodySchemaJson: DICT_DATA_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -281,21 +281,21 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 			status: ObjStr(bm, "status", "0")
 			remark: ObjStr(bm, "remark", "")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("dict data not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("dict data not found")) }
 		_ = (*st).cacheSvc.Delete("sys_dict:" + dtype)
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "字典数据", 2, "dict.UpdateData", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/data/:dictCodes"
 		summary: "Delete dictionary data"
 		tag: "Dict"
 		auth: .RequirePerms(["system:dict:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("dictCodes"))
@@ -310,16 +310,16 @@ pub fun BuildDictModule(st: ^AppState) -> sprout.SproutModule {
 }
 
 /// Builds `/system/config/*` routes.
-pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("SystemConfig", "/system/config")
+pub fun BuildConfigModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("SystemConfig", "/system/config")
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/list"
 		summary: "List system configs"
 		tag: "Config"
 		auth: .RequirePerms(["system:config:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListConfigs(ctx.QueryOr("configName", ""), ctx.QueryOr("configKey", ""), ctx.QueryOr("configType", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -332,13 +332,13 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/configKey/:configKey"
 		summary: "Get config value by key"
 		tag: "Config"
 		auth: .Authenticated
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let key = ctx.Param("configKey")
 		let val = match (*st).cacheSvc.Get("sys_config:" + key) {
@@ -359,41 +359,41 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/refreshCache"
 		summary: "Refresh system config cache"
 		tag: "Config"
 		auth: .RequirePerms(["system:config:remove"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		_ = (*st).cacheSvc.DeleteByPrefix("sys_config:")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/:configId"
 		summary: "Get config by ID"
 		tag: "Config"
 		auth: .RequirePerms(["system:config:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let id = match ctx.ParamIntStrict("configId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid configId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid configId"))
 		}
 		match (*st).store.FindConfigById(id) {
 			.Some(c) => {
 				OkData(ctx, db.ConfigToJson(c))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("config not found"))
+			.None => .Err(web_kit.AppError.NotFound("config not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/"
 		summary: "Create config"
@@ -401,7 +401,7 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:config:add"])
 		bodySchemaJson: CONFIG_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -421,7 +421,7 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/"
 		summary: "Update config"
@@ -429,7 +429,7 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:config:edit"])
 		bodySchemaJson: CONFIG_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -444,21 +444,21 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 			configType: ObjStr(bm, "configType", "N")
 			remark: ObjStr(bm, "remark", "")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("config not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("config not found")) }
 		_ = (*st).cacheSvc.Set("sys_config:" + key, val, 600_000)
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "参数管理", 2, "config.Update", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/:configIds"
 		summary: "Delete configs"
 		tag: "Config"
 		auth: .RequirePerms(["system:config:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("configIds"))
@@ -473,16 +473,16 @@ pub fun BuildConfigModule(st: ^AppState) -> sprout.SproutModule {
 }
 
 /// Builds `/system/notice/*` routes.
-pub fun BuildNoticeModule(st: ^AppState) -> sprout.SproutModule {
-	var m = sprout.SproutModule.New("SystemNotice", "/system/notice")
+pub fun BuildNoticeModule(st: ^AppState) -> web_kit.RouteModule {
+	var m = web_kit.RouteModule.New("SystemNotice", "/system/notice")
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/list"
 		summary: "List notices"
 		tag: "Notice"
 		auth: .RequirePerms(["system:notice:list"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let page = (*st).store.ListNotices(ctx.QueryOr("noticeTitle", ""), ctx.QueryOr("noticeType", ""), ctx.QueryOr("createBy", ""), ParsePageQuery(ctx))
 		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
@@ -495,28 +495,28 @@ pub fun BuildNoticeModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "GET"
 		path: "/:noticeId"
 		summary: "Get notice by ID"
 		tag: "Notice"
 		auth: .RequirePerms(["system:notice:query"])
-	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, _: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		let id = match ctx.ParamIntStrict("noticeId") {
 			.Ok(v) => v
-			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid noticeId"))
+			.Err(_) => return .Err(web_kit.AppError.ValidationFailed("invalid noticeId"))
 		}
 		match (*st).store.FindNoticeById(id) {
 			.Some(n) => {
 				OkData(ctx, db.NoticeToJson(n))
 				.Ok(.())
 			}
-			.None => .Err(sprout.AppError.NotFound("notice not found"))
+			.None => .Err(web_kit.AppError.NotFound("notice not found"))
 		}
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "POST"
 		path: "/"
 		summary: "Create notice"
@@ -524,7 +524,7 @@ pub fun BuildNoticeModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:notice:add"])
 		bodySchemaJson: NOTICE_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -548,7 +548,7 @@ pub fun BuildNoticeModule(st: ^AppState) -> sprout.SproutModule {
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "PUT"
 		path: "/"
 		summary: "Update notice"
@@ -556,7 +556,7 @@ pub fun BuildNoticeModule(st: ^AppState) -> sprout.SproutModule {
 		auth: .RequirePerms(["system:notice:edit"])
 		bodySchemaJson: NOTICE_BODY_SCHEMA
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let pair = try ReadBodyObject(ctx)
@@ -569,20 +569,20 @@ pub fun BuildNoticeModule(st: ^AppState) -> sprout.SproutModule {
 			status: ObjStr(bm, "status", "0")
 			remark: ObjStr(bm, "remark", "")
 		})
-		if !ok { return .Err(sprout.AppError.NotFound("notice not found")) }
+		if !ok { return .Err(web_kit.AppError.NotFound("notice not found")) }
 		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "通知公告", 2, "notice.Update", pair.0, 0, "")
 		OkMsg(ctx, "操作成功")
 		.Ok(.())
 	})
 
-	m.AddRoute(sprout.RouteSpec{
+	m.AddRoute(web_kit.RouteSpec{
 		method: "DELETE"
 		path: "/:noticeIds"
 		summary: "Delete notices"
 		tag: "Notice"
 		auth: .RequirePerms(["system:notice:remove"])
 		audit: true
-	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+	}, (ctx: ^web.Context, principal: ?web_kit.Principal) => {
 		(*st).metrics.RecordRequest()
 		try middleware.CheckDemoMode((*st).demoMode)
 		let ids = try ParseIdList(ctx.Param("noticeIds"))

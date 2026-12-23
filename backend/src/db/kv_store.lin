@@ -3,7 +3,7 @@
 //! Provides durable single-file key-value snapshot persistence with zero FFI dependencies.
 
 import kv
-import sprout
+import web_kit
 
 const SNAPSHOT_KEY: String = "ruoyi:snapshot:v1"
 
@@ -15,35 +15,35 @@ pub struct KvStore {
 
 def KvStore {
 	/// Opens or creates a `kv.Kv` snapshot file and wraps `store`.
-	pub fun Open(path: String, store: MemoryStore) -> KvStore ! sprout.AppError {
+	pub fun Open(path: String, store: MemoryStore) -> KvStore ! web_kit.AppError {
 		let engine = match kv.Open(path) {
 			.Ok(k) => k
-			.Err(e) => return .Err(sprout.AppError.Internal("failed to open kv store: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.Internal("failed to open kv store: " + e.ToString()))
 		}
 		.Ok(KvStore{ store: store; engine: engine })
 	}
 
 	/// Persists the current store snapshot JSON into the KV file and flushes via `Sync()`.
-	pub fun SaveSnapshot(self) -> Unit ! sprout.AppError {
+	pub fun SaveSnapshot(self) -> Unit ! web_kit.AppError {
 		let payload = self.store.SnapshotSummaryJson()
 		match self.engine.PutString(SNAPSHOT_KEY, payload) {
 			.Ok(_) => {}
-			.Err(e) => return .Err(sprout.AppError.Internal("kv snapshot write failed: " + e.ToString()))
+			.Err(e) => return .Err(web_kit.AppError.Internal("kv snapshot write failed: " + e.ToString()))
 		}
 		match self.engine.Sync() {
 			.Ok(_) => .Ok(.())
-			.Err(e) => .Err(sprout.AppError.Internal("kv snapshot sync failed: " + e.ToString()))
+			.Err(e) => .Err(web_kit.AppError.Internal("kv snapshot sync failed: " + e.ToString()))
 		}
 	}
 
 	/// Loads the latest persisted snapshot JSON string if present.
-	pub fun LoadSnapshot(self) -> ?String ! sprout.AppError {
+	pub fun LoadSnapshot(self) -> ?String ! web_kit.AppError {
 		match self.engine.Get(SNAPSHOT_KEY) {
 			.Ok(optBytes) => match optBytes {
 				.Some(bs) => .Ok(.Some(String.FromBytes(bs.AsSlice())))
 				.None => .Ok(.None)
 			}
-			.Err(e) => .Err(sprout.AppError.Internal("kv snapshot read failed: " + e.ToString()))
+			.Err(e) => .Err(web_kit.AppError.Internal("kv snapshot read failed: " + e.ToString()))
 		}
 	}
 

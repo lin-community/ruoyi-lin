@@ -4,7 +4,7 @@
 //! `SqlStore` MySQL (`RUOYI_STORE=mysql`), and `SqlStore` PostgreSQL (`RUOYI_STORE=postgres`),
 //! both backed by `lin-community/db` + `lin-community/orm`.
 
-import sprout
+import web_kit
 import std.os
 import std.strings
 
@@ -56,7 +56,7 @@ def CacheMode: ToString {
 
 /// Top-level RuoYi-Lin backend configuration.
 pub struct RuoyiConfig {
-	pub env: sprout.EnvMode = .Dev
+	pub env: web_kit.EnvMode = .Dev
 	pub addr: String = "127.0.0.1:8080"
 	pub staticDir: String = "../frontend/dist"
 	pub uploadDir: String = ""
@@ -146,11 +146,11 @@ def RuoyiConfig {
 
 	/// Loads configuration from environment variables with Fail-Closed production defaults.
 	///
-	/// When `RUOYI_ENV=prod`, `RUOYI_JWT_SECRET` has NO default fallback so `sprout`
+	/// When `RUOYI_ENV=prod`, `RUOYI_JWT_SECRET` has NO default fallback so `web-kit`
 	/// refuses startup unless a strong >= 32-byte key is explicitly supplied.
 	pub fun FromEnv() -> RuoyiConfig {
 		let envRaw = EnvOr("RUOYI_ENV", "dev").ToAsciiLower()
-		let envMode = if envRaw == "prod" || envRaw == "production" { sprout.EnvMode.Prod } else { sprout.EnvMode.Dev }
+		let envMode = if envRaw == "prod" || envRaw == "production" { web_kit.EnvMode.Prod } else { web_kit.EnvMode.Dev }
 		let jwtKey = match os.LookupEnv("RUOYI_JWT_SECRET") {
 			.Some(v) => v.Trim()
 			.None => if envMode == .Dev { DEV_FALLBACK_JWT_KEY } else { "" }
@@ -179,9 +179,9 @@ def RuoyiConfig {
 		}
 	}
 
-	/// Converts to `sprout.BootSecurityOptions` for fail-closed startup enforcement.
-	pub fun ToBootSecurityOptions(self) -> sprout.BootSecurityOptions {
-		sprout.BootSecurityOptions{
+	/// Converts to `web_kit.BootSecurityOptions` for fail-closed startup enforcement.
+	pub fun ToBootSecurityOptions(self) -> web_kit.BootSecurityOptions {
+		web_kit.BootSecurityOptions{
 			env: self.env
 			jwtSecret: self.jwtSecret
 			corsAllowOrigins: self.corsAllowOrigins

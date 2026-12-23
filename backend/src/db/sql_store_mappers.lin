@@ -3,29 +3,29 @@
 
 import db
 import orm
-import sprout
+import web_kit
 import sql_builder
 import std.strings
 
-/// Converts a `db.DbError` into a `sprout.AppError`.
-pub fun MapDbErr(e: db.DbError) -> sprout.AppError {
+/// Converts a `db.DbError` into a `web_kit.AppError`.
+pub fun MapDbErr(e: db.DbError) -> web_kit.AppError {
 	match e.kind {
-		.NotFound => sprout.AppError.NotFound(e.ToString())
-		.LimitExceeded => sprout.AppError.ValidationFailed(e.ToString())
-		.InvalidConfig => sprout.AppError.InvalidConfig(e.ToString())
-		_ => sprout.AppError.Internal(e.ToString())
+		.NotFound => web_kit.AppError.NotFound(e.ToString())
+		.LimitExceeded => web_kit.AppError.ValidationFailed(e.ToString())
+		.InvalidConfig => web_kit.AppError.InvalidConfig(e.ToString())
+		_ => web_kit.AppError.Internal(e.ToString())
 	}
 }
 
-/// Converts an `orm.OrmError` into a `sprout.AppError`.
-pub fun MapOrmErr(e: orm.OrmError) -> sprout.AppError {
+/// Converts an `orm.OrmError` into a `web_kit.AppError`.
+pub fun MapOrmErr(e: orm.OrmError) -> web_kit.AppError {
 	match e.kind {
-		.UnsafeQuery => sprout.AppError.ValidationFailed(e.ToString())
-		.LimitExceeded => sprout.AppError.ValidationFailed(e.ToString())
-		.InvalidSqlTemplate => sprout.AppError.ValidationFailed(e.ToString())
-		.NotFound => sprout.AppError.NotFound(e.ToString())
-		.OptimisticLockConflict => sprout.AppError.Conflict(e.ToString())
-		_ => sprout.AppError.Internal(e.ToString())
+		.UnsafeQuery => web_kit.AppError.ValidationFailed(e.ToString())
+		.LimitExceeded => web_kit.AppError.ValidationFailed(e.ToString())
+		.InvalidSqlTemplate => web_kit.AppError.ValidationFailed(e.ToString())
+		.NotFound => web_kit.AppError.NotFound(e.ToString())
+		.OptimisticLockConflict => web_kit.AppError.Conflict(e.ToString())
+		_ => web_kit.AppError.Internal(e.ToString())
 	}
 }
 
@@ -349,11 +349,11 @@ pub fun RowToJobLog(r: db.Row) -> SysJobLog {
 }
 
 /// Builds a `sql_builder.InsertBuilder` helper and executes it via `database.ExecBuilt`.
-pub fun ExecInsert(database: db.Database, table: String, cols: List[String], vals: List[sql_builder.SqlParam]) -> db.ExecResult ! sprout.AppError {
+pub fun ExecInsert(database: db.Database, table: String, cols: List[String], vals: List[sql_builder.SqlParam]) -> db.ExecResult ! web_kit.AppError {
 	let ib = sql_builder.InsertBuilder.New().Into(table).Columns(cols).Values([vals])
 	let built = match ib.Build(database.Dialect().ToSqlBuilder()) {
 		.Ok(b) => b
-		.Err(e) => return .Err(sprout.AppError.Internal("sql insert build failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("sql insert build failed: " + e.ToString()))
 	}
 	match database.ExecBuilt(built) {
 		.Ok(res) => .Ok(res)
@@ -362,7 +362,7 @@ pub fun ExecInsert(database: db.Database, table: String, cols: List[String], val
 }
 
 /// Executes an `orm.QueryWrapper.BuildSelect` against `database`.
-pub fun ExecSelectWrapper(database: db.Database, w: orm.QueryWrapper) -> db.QueryResult ! sprout.AppError {
+pub fun ExecSelectWrapper(database: db.Database, w: orm.QueryWrapper) -> db.QueryResult ! web_kit.AppError {
 	let built = match w.BuildSelect(database.Dialect()) {
 		.Ok(b) => b
 		.Err(e) => return .Err(MapOrmErr(e))
@@ -374,7 +374,7 @@ pub fun ExecSelectWrapper(database: db.Database, w: orm.QueryWrapper) -> db.Quer
 }
 
 /// Executes an `orm.QueryWrapper.BuildCount` against `database`.
-pub fun ExecCountWrapper(database: db.Database, w: orm.QueryWrapper) -> I64 ! sprout.AppError {
+pub fun ExecCountWrapper(database: db.Database, w: orm.QueryWrapper) -> I64 ! web_kit.AppError {
 	let built = match w.BuildCount(database.Dialect()) {
 		.Ok(b) => b
 		.Err(e) => return .Err(MapOrmErr(e))
@@ -395,7 +395,7 @@ pub fun ExecCountWrapper(database: db.Database, w: orm.QueryWrapper) -> I64 ! sp
 }
 
 /// Executes an `orm.QueryWrapper.BuildUpdate` against `database`.
-pub fun ExecUpdateWrapper(database: db.Database, w: orm.QueryWrapper) -> db.ExecResult ! sprout.AppError {
+pub fun ExecUpdateWrapper(database: db.Database, w: orm.QueryWrapper) -> db.ExecResult ! web_kit.AppError {
 	let built = match w.BuildUpdate(database.Dialect()) {
 		.Ok(b) => b
 		.Err(e) => return .Err(MapOrmErr(e))
@@ -407,7 +407,7 @@ pub fun ExecUpdateWrapper(database: db.Database, w: orm.QueryWrapper) -> db.Exec
 }
 
 /// Executes an `orm.QueryWrapper.BuildDelete` against `database`.
-pub fun ExecDeleteWrapper(database: db.Database, w: orm.QueryWrapper) -> db.ExecResult ! sprout.AppError {
+pub fun ExecDeleteWrapper(database: db.Database, w: orm.QueryWrapper) -> db.ExecResult ! web_kit.AppError {
 	let built = match w.BuildDelete(database.Dialect()) {
 		.Ok(b) => b
 		.Err(e) => return .Err(MapOrmErr(e))
