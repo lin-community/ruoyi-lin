@@ -1,0 +1,137 @@
+//! Explicit `cron` whitelist job registry (`Map[String, cron.JobFn]`).
+//!
+//! ZERO reflection and ZERO dynamic expression evaluation: any `invokeTarget` not present
+//! in the compile-time registered whitelist is rejected with `ValidationFailed`.
+
+import cron
+import ruoyi_backend.db
+import ruoyi_backend.security
+import sprout
+import std.time
+import ulid
+
+struct JobCounters {
+	runsByTarget: Map[String, I64]
+}
+
+/// Whitelist-backed cron scheduler and manual trigger registry.
+pub struct JobRegistry {
+	scheduler: cron.Scheduler
+	handlers: Map[String, cron.JobFn]
+	counters: ^JobCounters
+	lock: Channel[Bool]
+	store: db.MemoryStore
+}
+
+def JobRegistry {
+	/// Builds the whitelisted job registry and schedules active seed jobs.
+	pub fun New(store: db.MemoryStore, cacheSvc: security.CacheService) -> JobRegistry {
+		let lock = Channel[Bool].New(1)
+		_ = lock.TrySend(true)
+		let counters = box JobCounters{ runsByTarget: [:] }
+
+		let bump = (target: String) => {
+			_ = <-lock
+			let cur = (*counters).runsByTarget.GetOr(target, 0)
+			(*counters).runsByTarget.Set(target, cur + 1)
+			_ = lock.TrySend(true)
+		}
+
+		let handlers: Map[String, cron.JobFn] = [:]
+		handlers.Set("ryNoParams", () => { bump("ryNoParams") })
+		handlers.Set("ryCleanExpiredCache", () => {
+			_ = cacheSvc.PurgeExpired()
+			bump("ryCleanExpiredCache")
+		})
+		handlers.Set("ryHeartbeat", () => { bump("ryHeartbeat") })
+		handlers.Set("ryAuditSummary", () => { bump("ryAuditSummary") })
+
+		let sched = cron.Scheduler.NewWithHandlers(handlers, cron.SchedulerOptions{ offsetSec: 0; overlap: .Skip; pollMs: 50 })
+		JobRegistry{
+			scheduler: sched
+			handlers: handlers
+			counters: counters
+			lock: lock
+			store: store
+		}
+	}
+
+	/// Returns `true` iff `invokeTarget` is explicitly registered in the static whitelist.
+	pub fun IsWhitelisted(self, invokeTarget: String) -> Bool {
+		self.handlers.Has(invokeTarget)
+	}
+
+	/// Returns all allowed whitelist handler names.
+	pub fun AllowedTargets(self) -> List[String] {
+		let out: List[String] = []
+		for k, _ in self.handlers {
+			out.Push(k)
+		}
+		out
+	}
+
+	/// Validates both `invokeTarget` (whitelist) and `cronExpression` (strict cron parser).
+	pub fun ValidateJobSpec(self, invokeTarget: String, cronExpression: String) -> Unit ! sprout.AppError {
+		if !self.IsWhitelisted(invokeTarget) {
+			return .Err(sprout.AppError.ValidationFailed("invokeTarget is not in explicit cron whitelist: " + invokeTarget))
+		}
+		match cron.Parse(cronExpression) {
+			.Ok(_) => .Ok(.())
+			.Err(e) => .Err(sprout.AppError.ValidationFailed("invalid cron expression: " + e.ToString()))
+		}
+	}
+
+	/// Starts the background `cron.Scheduler` loop for live server mode.
+	pub fun Start(self) -> Unit ! sprout.AppError {
+		let page = self.store.ListJobs("", "", "0", db.PageQuery{ pageNum: 1; pageSize: 100 })
+		var i: I64 = 0
+		for i < page.rows.Len() {
+			let j = page.rows[i]
+			if self.IsWhitelisted(j.invokeTarget) {
+				_ = self.scheduler.Schedule("job-" + j.jobId.ToString(), j.cronExpression, j.invokeTarget)
+			}
+			i += 1
+		}
+		match self.scheduler.Start() {
+			.Ok(_) => .Ok(.())
+			.Err(e) => .Err(sprout.AppError.Internal("failed to start cron scheduler: " + e.ToString()))
+		}
+	}
+
+	/// Executes a whitelisted job immediately once and records a `SysJobLog` with ULID `runId`.
+	pub fun RunOnce(self, job: db.SysJob) -> db.SysJobLog ! sprout.AppError {
+		let fnOpt = self.handlers.Get(job.invokeTarget)
+		let fn = match fnOpt {
+			.Some(f) => f
+			.None => return .Err(sprout.AppError.ValidationFailed("invokeTarget is not in explicit cron whitelist: " + job.invokeTarget))
+		}
+		// Execute job handler strictly outside locks (P8).
+		fn()
+		let runId = ulid.New().ToString()
+		let log = db.SysJobLog{
+			jobLogId: 0
+			runId: runId
+			jobName: job.jobName
+			jobGroup: job.jobGroup
+			invokeTarget: job.invokeTarget
+			jobMessage: "executed whitelisted target " + job.invokeTarget
+			status: "0"
+			exceptionInfo: ""
+			createTime: "unix:" + (time.SystemTime.Now().UnixMillis() / 1000).ToString()
+		}
+		.Ok(self.store.AddJobLog(log))
+	}
+
+	/// Returns how many times `target` has executed in this process.
+	pub fun RunCount(self, target: String) -> I64 {
+		_ = <-self.lock
+		let n = (*self.counters).runsByTarget.GetOr(target, 0)
+		_ = self.lock.TrySend(true)
+		n
+	}
+
+	/// Gracefully stops the background `cron.Scheduler` (`< 500ms`).
+	pub fun Stop(self) {
+		self.scheduler.Stop()
+	}
+}

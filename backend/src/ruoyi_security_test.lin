@@ -1,0 +1,355 @@
+//! Security, adversarial, isolation, and `--race` concurrency test suite for RuoYi-Lin backend.
+//!
+//! Covers: concurrent `--race` dispatch, 401/403/429, login brute-force lockout, `jti` forceLogout,
+//! 5-level `DataScope` isolation, `RepeatSubmit`, `DemoMode`, `OperLog` UUIDv7 + redaction,
+//! explicit `cron` whitelist trigger + reject unknown target, `DetectUploadMagic` spoofed `.png` block,
+//! `ValidateOrderBy` SQLi block, Mass Assignment block, and Prod Fail-Closed boot gate.
+
+@file:When(BuildTarget.IS_TEST)
+
+import grove.web
+import ruoyi_backend.db
+import sprout
+import std.json
+import std.testing
+
+fun BuildMultipartBody(boundary: String, fieldName: String, filename: String, contentType: String, payload: Slice[U8]) -> List[U8] {
+	let head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + fieldName + "\"; filename=\"" + filename + "\"\r\nContent-Type: " + contentType + "\r\n\r\n"
+	let tail = "\r\n--" + boundary + "--\r\n"
+	let out = List[U8].WithCapacity(head.Len() + payload.Len() + tail.Len())
+	out.AppendSlice(head.Bytes())
+	out.AppendSlice(payload)
+	out.AppendSlice(tail.Bytes())
+	out
+}
+
+// Placed FIRST per C19 to keep `--race` allocation footprint clean and deterministic.
+@Test
+fun TestConcurrentDispatchUnderRace(t: ^testing.Test) {
+	let cfg = TestCfg(t.TempDir(), false, false)
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let app = rt.app
+	let admin = AdminPrincipal()
+	let ch = Channel[Bool].New(4)
+
+	var w: I64 = 0
+	for w < 4 {
+		let workerIdx = w
+		_ = spawn {
+			let client = sprout.TestClient.New(app).AsPrincipal(admin)
+			var ok = true
+			var i: I64 = 0
+			for i < 20 {
+				let path = if (i + workerIdx) % 2 == 0 { "/system/user/list?pageNum=1&pageSize=5" } else { "/monitor/server" }
+				let resp = client.Send(MakeJsonReq("GET", path, "", ""))
+				if resp.status != 200 {
+					ok = false
+				}
+				i += 1
+			}
+			_ = ch.TrySend(ok)
+		}
+		w += 1
+	}
+
+	var done: I64 = 0
+	for done < 4 {
+		let workerOk = <-ch
+		t.Assert(workerOk, "concurrent worker request failed")
+		done += 1
+	}
+}
+
+@Test
+fun TestAuth401_403_429_BruteForceLock_AndJtiForceLogout(t: ^testing.Test) {
+	var cfg = TestCfg(t.TempDir(), false, false)
+	cfg.maxLoginFailures = 5
+	cfg.rateLimitPerMinute = 200
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let anon = sprout.TestClient.New(rt.app)
+	let admin = anon.AsPrincipal(AdminPrincipal())
+
+	// 1. 401 Unauthorized on protected route without credentials
+	t.Equal(anon.Send(MakeJsonReq("GET", "/system/user/list", "", "")).status, 401, "missing auth -> 401")
+
+	// 2. 403 Forbidden for authenticated user lacking permission
+	let limitedUser = anon.AsPrincipal(sprout.Principal{
+		subject: "common"
+		tenantId: "3"
+		deptId: "103"
+		roles: ["common"]
+		perms: ["system:user:list"]
+		dataScope: db.DATA_SCOPE_SELF
+	})
+	t.Equal(limitedUser.Send(MakeJsonReq("POST", "/system/role", "{\"roleName\":\"Evil\",\"roleKey\":\"evil\"}", "")).status, 403, "missing role:add perm -> 403")
+
+	// 3. Login brute-force lockout (5 consecutive failures -> 6th attempt returns 423 locked even with correct pwd)
+	var failIdx: I64 = 0
+	for failIdx < 5 {
+		let r = anon.Send(MakeJsonReq("POST", "/login", "{\"username\":\"common\",\"password\":\"wrongpwd\"}", ""))
+		t.Equal(r.status, 401, "wrong password -> 401")
+		failIdx += 1
+	}
+	let lockedResp = anon.Send(MakeJsonReq("POST", "/login", "{\"username\":\"common\",\"password\":\"admin123\"}", ""))
+	t.Equal(lockedResp.status, 423, "account must be locked after 5 failures")
+
+	// Admin unlocks account -> login succeeds
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/logininfor/unlock/common", "", "")).status, 200, "unlock user 200")
+	let okLogin = anon.Send(MakeJsonReq("POST", "/login", "{\"username\":\"common\",\"password\":\"admin123\"}", ""))
+	t.Equal(okLogin.status, 200, "unlocked user login succeeds")
+	let jwtToken = JFieldStr(ParseJsonObj(t, okLogin.Text()), "token")
+
+	// 4. Online forceLogout revokes JWT jti immediately
+	t.Equal(anon.Send(MakeJsonReq("GET", "/getInfo", "", jwtToken)).status, 200, "active token works before forceLogout")
+	let onlineResp = admin.Send(MakeJsonReq("GET", "/monitor/online/list?userName=common", "", ""))
+	t.Equal(onlineResp.status, 200, "online list 200")
+	let tokenId = match ParseJsonObj(t, onlineResp.Text()).Get("rows") {
+		.Some(.Arr(rows)) => if rows.Len() > 0 {
+			match rows[0] {
+				.Obj(o) => JFieldStr(o, "tokenId")
+				_ => ""
+			}
+		} else {
+			""
+		}
+		_ => ""
+	}
+	t.Assert(tokenId.Len() >= 32, "online tokenId must be SecureToken256 jti")
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/monitor/online/" + tokenId, "", "")).status, 200, "forceLogout 200")
+	t.Equal(anon.Send(MakeJsonReq("GET", "/getInfo", "", jwtToken)).status, 401, "forced-out JWT jti must immediately return 401")
+
+	// 5. 429 Rate limit verification on tight-quota app instance
+	var tightCfg = TestCfg(t.TempDir(), false, false)
+	tightCfg.rateLimitPerMinute = 3
+	let tightRt = match BootstrapRuoyi(tightCfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "tight bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let tc = sprout.TestClient.New(tightRt.app)
+	t.Equal(tc.Send(MakeJsonReq("GET", "/captchaImage", "", "")).status, 200, "req 1 ok")
+	t.Equal(tc.Send(MakeJsonReq("GET", "/captchaImage", "", "")).status, 200, "req 2 ok")
+	t.Equal(tc.Send(MakeJsonReq("GET", "/captchaImage", "", "")).status, 200, "req 3 ok")
+	t.Equal(tc.Send(MakeJsonReq("GET", "/captchaImage", "", "")).status, 429, "req 4 rate limited -> 429")
+}
+
+@Test
+fun TestFiveLevelDataScopeIsolation(t: ^testing.Test) {
+	let cfg = TestCfg(t.TempDir(), false, false)
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let base = sprout.TestClient.New(rt.app)
+
+	// Level 1: All (admin, userId=1) -> sees all 7 seeded users
+	let l1 = base.AsPrincipal(AdminPrincipal()).Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=50", "", ""))
+	t.Equal(JFieldInt(ParseJsonObj(t, l1.Text()), "total"), 7, "DataScope 1 (All) sees 7 users")
+
+	// Level 2: Custom (custom, userId=6, role 4 -> deptIds [102]) -> sees only clouduser (dept 102)
+	let pCustom = sprout.Principal{
+		subject: "custom"
+		tenantId: "6"
+		deptId: "101"
+		roles: ["custom_scope"]
+		perms: ["system:user:list"]
+		dataScope: db.DATA_SCOPE_CUSTOM
+	}
+	let l2 = base.AsPrincipal(pCustom).Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=50", "", ""))
+	t.Equal(JFieldInt(ParseJsonObj(t, l2.Text()), "total"), 1, "DataScope 2 (Custom dept 102) sees 1 user")
+
+	// Level 3: Dept only (deptonly, userId=7, dept 101) -> sees only dept 101 users (deptmgr, custom, deptonly = 3)
+	let pDept = sprout.Principal{
+		subject: "deptonly"
+		tenantId: "7"
+		deptId: "101"
+		roles: ["dept_only"]
+		perms: ["system:user:list"]
+		dataScope: db.DATA_SCOPE_DEPT
+	}
+	let l3 = base.AsPrincipal(pDept).Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=50", "", ""))
+	t.Equal(JFieldInt(ParseJsonObj(t, l3.Text()), "total"), 3, "DataScope 3 (Dept 101 only) sees 3 users")
+
+	// Level 4: Dept + Children (deptmgr, userId=2, dept 101 -> 101,103,104) -> sees 6 users (excludes dept 102 clouduser)
+	let pDeptChild = sprout.Principal{
+		subject: "deptmgr"
+		tenantId: "2"
+		deptId: "101"
+		roles: ["dept_mgr"]
+		perms: ["system:user:list"]
+		dataScope: db.DATA_SCOPE_DEPT_AND_CHILD
+	}
+	let l4 = base.AsPrincipal(pDeptChild).Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=50", "", ""))
+	t.Equal(JFieldInt(ParseJsonObj(t, l4.Text()), "total"), 6, "DataScope 4 (Dept 101 + children) sees 6 users")
+
+	// Level 5: Self only (common, userId=3) -> sees ONLY self (1 user)
+	let pSelf = sprout.Principal{
+		subject: "common"
+		tenantId: "3"
+		deptId: "103"
+		roles: ["common"]
+		perms: ["system:user:list"]
+		dataScope: db.DATA_SCOPE_SELF
+	}
+	let l5 = base.AsPrincipal(pSelf).Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=50", "", ""))
+	t.Equal(JFieldInt(ParseJsonObj(t, l5.Text()), "total"), 1, "DataScope 5 (Self) sees 1 user")
+}
+
+@Test
+fun TestRepeatSubmit_DemoMode_OperLogRedaction_AndProdFailClosed(t: ^testing.Test) {
+	// 1. RepeatSubmit + OperLog UUIDv7 & sensitive redaction
+	var cfg = TestCfg(t.TempDir(), false, false)
+	cfg.repeatSubmitWindowMs = 60_000
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let admin = sprout.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+	let body = "{\"userName\":\"idem_user\",\"nickName\":\"Idem\",\"password\":\"TopSecret99\"}"
+	let req1 = MakeJsonReq("POST", "/system/user", body, "")
+	req1.headers.Set("X-Repeat-Submit-Key", "req-key-001")
+	t.Equal(admin.Send(req1).status, 200, "first submit succeeds")
+
+	let req2 = MakeJsonReq("POST", "/system/user", body, "")
+	req2.headers.Set("X-Repeat-Submit-Key", "req-key-001")
+	t.Equal(admin.Send(req2).status, 409, "duplicate repeat submit blocked -> 409")
+
+	// Verify OperLog recorded with valid UUIDv7 traceId and redacted password!
+	let logResp = admin.Send(MakeJsonReq("GET", "/monitor/operlog/list?title=用户管理", "", ""))
+	t.Equal(logResp.status, 200, "operlog list 200")
+	let logText = logResp.Text()
+	t.Assert(logText.Contains("[REDACTED]"), "operlog must redact sensitive password field")
+	t.Assert(!logText.Contains("TopSecret99"), "operlog must NEVER leak plaintext password")
+	let firstTraceId = match ParseJsonObj(t, logText).Get("rows") {
+		.Some(.Arr(rows)) => if rows.Len() > 0 {
+			match rows[0] {
+				.Obj(o) => JFieldStr(o, "traceId")
+				_ => ""
+			}
+		} else {
+			""
+		}
+		_ => ""
+	}
+	t.Assert(sprout.IsValidUuidV7(firstTraceId), "operlog traceId must be valid CSPRNG-UUIDv7")
+
+	// 2. DemoMode blocks writes with 403 while permitting reads
+	let demoCfg = TestCfg(t.TempDir(), false, true)
+	let demoRt = match BootstrapRuoyi(demoCfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "demo bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let demoAdmin = sprout.TestClient.New(demoRt.app).AsPrincipal(AdminPrincipal())
+	t.Equal(demoAdmin.Send(MakeJsonReq("GET", "/system/post/list", "", "")).status, 200, "demo mode allows reads")
+	t.Equal(demoAdmin.Send(MakeJsonReq("POST", "/system/post", "{\"postCode\":\"x\",\"postName\":\"X\"}", "")).status, 403, "demo mode blocks writes -> 403")
+
+	// 3. Prod Fail-Closed boot gate rejects empty/weak jwtSecret
+	var prodCfg = RuoyiConfig.Default()
+	prodCfg.env = .Prod
+	prodCfg.jwtSecret = "change-me-weak-secret"
+	match BootstrapRuoyi(prodCfg) {
+		.Ok(_) => t.Assert(false, "Prod with weak jwtSecret must fail-closed")
+		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.SecurityPolicyViolation, "Prod weak secret -> SecurityPolicyViolation")
+	}
+}
+
+@Test
+fun TestCronWhitelist_UploadMagic_OrderBySqli_AndMassAssignment(t: ^testing.Test) {
+	let cfg = TestCfg(t.TempDir(), false, false)
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let admin = sprout.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+
+	// 1. Explicit cron whitelist: trigger whitelisted job succeeds + increments run counter
+	let runResp = admin.Send(MakeJsonReq("PUT", "/monitor/job/run", "{\"jobId\":2}", ""))
+	t.Equal(runResp.status, 200, "whitelisted cron job run succeeds")
+	t.Equal((*rt.state).jobReg.RunCount("ryHeartbeat"), 1, "whitelisted job executed once")
+
+	// Reject unknown/RCE invokeTarget (zero reflection/eval)
+	let badJob = admin.Send(MakeJsonReq("POST", "/monitor/job", "{\"jobName\":\"RCE\",\"invokeTarget\":\"java.lang.Runtime.getRuntime().exec('id')\",\"cronExpression\":\"* * * * *\"}", ""))
+	t.Equal(badJob.status, 400, "unknown cron invokeTarget must be rejected -> 400")
+
+	// 2. Upload magic-byte sniffing: spoofed .png containing ELF header MUST be blocked
+	let boundary = "----RuoyiLinTestBoundary7MA4YWxkTrZu0gW"
+	let elfBytes: Array[U8, 8] = [0x7Fu8, b'E', b'L', b'F', 0x02u8, 0x01u8, 0x01u8, 0x00u8]
+	let spoofBody = BuildMultipartBody(boundary, "file", "avatar.png", "image/png", elfBytes.AsSlice())
+	let spoofHdrs: Map[String, String] = [:]
+	spoofHdrs.Set("Content-Type", "multipart/form-data; boundary=" + boundary)
+	let spoofResp = admin.Send(web.TestRequest{
+		method: "POST"
+		path: "/common/upload"
+		headers: spoofHdrs
+		body: spoofBody
+	})
+	t.Equal(spoofResp.status, 400, "spoofed ELF .png upload must be rejected -> 400")
+
+	// Traversal filename in multipart rejected at parser layer (defense in depth)
+	let pngBytes: Array[U8, 12] = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8, 0x00u8, 0x00u8, 0x00u8, 0x0Du8]
+	let badNameBody = BuildMultipartBody(boundary, "file", "../../etc/passwd.png", "image/png", pngBytes.AsSlice())
+	let badNameHdrs: Map[String, String] = [:]
+	badNameHdrs.Set("Content-Type", "multipart/form-data; boundary=" + boundary)
+	let badNameResp = admin.Send(web.TestRequest{
+		method: "POST"
+		path: "/common/upload"
+		headers: badNameHdrs
+		body: badNameBody
+	})
+	t.Equal(badNameResp.status, 400, "traversal multipart filename must be rejected -> 400")
+
+	// Valid PNG magic succeeds + renamed to UUIDv7.png + downloadable via SendFile
+	let validBody = BuildMultipartBody(boundary, "file", "logo.png", "image/png", pngBytes.AsSlice())
+	let validHdrs: Map[String, String] = [:]
+	validHdrs.Set("Content-Type", "multipart/form-data; boundary=" + boundary)
+	let upResp = admin.Send(web.TestRequest{
+		method: "POST"
+		path: "/common/upload"
+		headers: validHdrs
+		body: validBody
+	})
+	t.Equal(upResp.status, 200, "valid PNG upload succeeds")
+	let savedName = JFieldStr(ParseJsonObj(t, upResp.Text()), "fileName")
+	t.Assert(savedName.EndsWith(".png") && savedName != "logo.png" && !savedName.Contains(".."), "uploaded file safely renamed to UUIDv7.png")
+
+	let dlResp = admin.Send(MakeJsonReq("GET", "/common/download?fileName=" + savedName, "", ""))
+	t.Equal(dlResp.status, 200, "download uploaded file 200")
+	t.Equal(dlResp.body.Len(), 12, "downloaded bytes match uploaded PNG")
+
+	let travResp = admin.Send(MakeJsonReq("GET", "/common/download?fileName=../../etc/passwd", "", ""))
+	t.Equal(travResp.status, 400, "download path traversal rejected -> 400")
+
+	// 3. ValidateOrderBy SQLi block on /system/user/list
+	let sqliResp = admin.Send(MakeJsonReq("GET", "/system/user/list?orderByColumn=user_id;DROP%20TABLE%20sys_user", "", ""))
+	t.Equal(sqliResp.status, 400, "SQLi orderByColumn blocked -> 400")
+
+	// 4. Mass Assignment block (extra undeclared isAdmin field rejected by precompiled schema)
+	let massResp = admin.Send(MakeJsonReq("POST", "/system/user", "{\"userName\":\"hacker\",\"nickName\":\"H\",\"isAdmin\":true}", ""))
+	t.Equal(massResp.status, 400, "Mass Assignment extra field blocked -> 400")
+}

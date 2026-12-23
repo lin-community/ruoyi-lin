@@ -1,0 +1,440 @@
+//! Realistic pre-seeded RuoYi-Vue v3.9.2 dataset for `MemoryStore`.
+//!
+//! Includes:
+//! - `admin` / `admin123` (Argon2id `$argon2id$` hash)
+//! - `legacy` / `legacy123` (legacy BCrypt `$2b$` hash demonstrating transparent upgrade on login)
+//! - `deptmgr` / `admin123` (Dept + Child DataScope = 4)
+//! - `common` / `admin123` (Self-only DataScope = 5)
+//! - `custom` / `admin123` (Custom DataScope = 2 -> dept 102 only)
+//! - `deptonly` / `admin123` (Dept-only DataScope = 3 -> dept 101 only)
+
+import argon2
+import auth_extra
+
+const SEED_TIME: String = "2026-12-23 09:00:00"
+
+/// Container holding all pre-seeded in-memory tables.
+pub struct SeedData {
+	pub depts: List[SysDept]
+	pub users: List[SysUser]
+	pub posts: List[SysPost]
+	pub roles: List[SysRole]
+	pub menus: List[SysMenu]
+	pub dictTypes: List[SysDictType]
+	pub dictData: List[SysDictData]
+	pub configs: List[SysConfig]
+	pub notices: List[SysNotice]
+	pub operLogs: List[SysOperLog]
+	pub loginInfors: List[SysLoginInfor]
+	pub jobs: List[SysJob]
+	pub jobLogs: List[SysJobLog]
+}
+
+fun HashSeedArgon2(password: String, memKiB: U32, iter: U32) -> String {
+	let params = argon2.Params.New(.Argon2id, memKiB, iter, 1u32, 32u32)
+	match argon2.HashPasswordWithParams(password, params) {
+		.Ok(h) => h
+		.Err(_) => ""
+	}
+}
+
+fun HashSeedBcrypt(password: String, cost: I64) -> String {
+	match auth_extra.BcryptHash(password, cost) {
+		.Ok(h) => h
+		.Err(_) => ""
+	}
+}
+
+fun SeedDepts() -> List[SysDept] {
+	[SysDept{
+		deptId: 100
+		parentId: 0
+		ancestors: "0"
+		deptName: "RuoYi-Lin Tech"
+		orderNum: 0
+		leader: "Lin Admin"
+		phone: "15888888888"
+		email: "admin@ruoyi-lin.dev"
+		status: "0"
+		createTime: SEED_TIME
+	}, SysDept{
+		deptId: 101
+		parentId: 100
+		ancestors: "0,100"
+		deptName: "HQ Engineering"
+		orderNum: 1
+		leader: "Alice"
+		phone: "15888888881"
+		email: "hq@ruoyi-lin.dev"
+		status: "0"
+		createTime: SEED_TIME
+	}, SysDept{
+		deptId: 102
+		parentId: 100
+		ancestors: "0,100"
+		deptName: "Cloud Branch"
+		orderNum: 2
+		leader: "Bob"
+		phone: "15888888882"
+		email: "cloud@ruoyi-lin.dev"
+		status: "0"
+		createTime: SEED_TIME
+	}, SysDept{
+		deptId: 103
+		parentId: 101
+		ancestors: "0,100,101"
+		deptName: "R&D Platform"
+		orderNum: 1
+		leader: "Carol"
+		phone: "15888888883"
+		email: "rd@ruoyi-lin.dev"
+		status: "0"
+		createTime: SEED_TIME
+	}, SysDept{
+		deptId: 104
+		parentId: 101
+		ancestors: "0,100,101"
+		deptName: "Security Ops"
+		orderNum: 2
+		leader: "Dave"
+		phone: "15888888884"
+		email: "sec@ruoyi-lin.dev"
+		status: "0"
+		createTime: SEED_TIME
+	}, SysDept{
+		deptId: 105
+		parentId: 102
+		ancestors: "0,100,102"
+		deptName: "Data Infrastructure"
+		orderNum: 1
+		leader: "Eve"
+		phone: "15888888885"
+		email: "data@ruoyi-lin.dev"
+		status: "0"
+		createTime: SEED_TIME
+	}]
+}
+
+fun SeedPosts() -> List[SysPost] {
+	[SysPost{
+		postId: 1
+		postCode: "ceo"
+		postName: "Chief Executive"
+		postSort: 1
+		status: "0"
+		createTime: SEED_TIME
+	}, SysPost{
+		postId: 2
+		postCode: "se"
+		postName: "Principal Engineer"
+		postSort: 2
+		status: "0"
+		createTime: SEED_TIME
+	}, SysPost{
+		postId: 3
+		postCode: "hr"
+		postName: "People Ops"
+		postSort: 3
+		status: "0"
+		createTime: SEED_TIME
+	}, SysPost{
+		postId: 4
+		postCode: "user"
+		postName: "Staff Member"
+		postSort: 4
+		status: "0"
+		createTime: SEED_TIME
+	}]
+}
+
+fun SeedRoles() -> List[SysRole] {
+	[SysRole{
+		roleId: 1
+		roleName: "超级管理员"
+		roleKey: "admin"
+		roleSort: 1
+		dataScope: "1"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Super administrator"
+		menuIds: [1, 2, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 500, 501, 1001, 1002, 1003, 1004, 1005, 1006]
+		deptIds: []
+	}, SysRole{
+		roleId: 2
+		roleName: "部门主管"
+		roleKey: "dept_mgr"
+		roleSort: 2
+		dataScope: "4"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Dept and sub-dept scope"
+		menuIds: [1, 100, 103, 1001]
+		deptIds: []
+	}, SysRole{
+		roleId: 3
+		roleName: "普通角色"
+		roleKey: "common"
+		roleSort: 3
+		dataScope: "5"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Self-only scope"
+		menuIds: [1, 100, 1001]
+		deptIds: []
+	}, SysRole{
+		roleId: 4
+		roleName: "自定义数据角色"
+		roleKey: "custom_scope"
+		roleSort: 4
+		dataScope: "2"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Custom dept 102"
+		menuIds: [1, 100, 1001]
+		deptIds: [102]
+	}, SysRole{
+		roleId: 5
+		roleName: "本部门角色"
+		roleKey: "dept_only"
+		roleSort: 5
+		dataScope: "3"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Dept-only scope"
+		menuIds: [1, 100, 1001]
+		deptIds: []
+	}]
+}
+
+fun SeedConfigs() -> List[SysConfig] {
+	[SysConfig{
+		configId: 1
+		configName: "账号自助-验证码开关"
+		configKey: "sys.account.captchaEnabled"
+		configValue: "true"
+		configType: "Y"
+		createTime: SEED_TIME
+		remark: "Login captcha switch"
+	}, SysConfig{
+		configId: 2
+		configName: "主框架页-默认皮肤样式"
+		configKey: "sys.index.skinName"
+		configValue: "lin-cyan"
+		configType: "Y"
+		createTime: SEED_TIME
+		remark: "Lin Cyan Editorial theme"
+	}, SysConfig{
+		configId: 3
+		configName: "主框架页-侧边栏主题"
+		configKey: "sys.index.sideTheme"
+		configValue: "theme-light"
+		configType: "Y"
+		createTime: SEED_TIME
+		remark: "Light/dark sidebar"
+	}]
+}
+
+fun SeedNotices() -> List[SysNotice] {
+	[SysNotice{
+		noticeId: 1
+		noticeTitle: "RuoYi-Lin v0.1.0 纯 Lin 单二进制后台上线"
+		noticeType: "2"
+		noticeContent: "Built on sprout + grove with zero-reflection security and millisecond cold start."
+		status: "0"
+		createTime: SEED_TIME
+	}, SysNotice{
+		noticeId: 2
+		noticeTitle: "安全提示：支持旧版 BCrypt 密码登录自动升级 Argon2id"
+		noticeType: "1"
+		noticeContent: "Legacy $2a$/$2b$ accounts transparently migrate to $argon2id$ upon first successful login."
+		status: "0"
+		createTime: SEED_TIME
+	}]
+}
+
+fun SeedJobs() -> List[SysJob] {
+	[SysJob{
+		jobId: 1
+		jobName: "缓存过期清理"
+		jobGroup: "SYSTEM"
+		invokeTarget: "ryCleanExpiredCache"
+		cronExpression: "0 */10 * * *"
+		misfirePolicy: "3"
+		concurrent: "1"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Whitelisted cache cleanup"
+	}, SysJob{
+		jobId: 2
+		jobName: "系统心跳巡检"
+		jobGroup: "DEFAULT"
+		invokeTarget: "ryHeartbeat"
+		cronExpression: "*/5 * * * *"
+		misfirePolicy: "3"
+		concurrent: "1"
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Whitelisted runtime heartbeat"
+	}, SysJob{
+		jobId: 3
+		jobName: "无参演示任务"
+		jobGroup: "DEFAULT"
+		invokeTarget: "ryNoParams"
+		cronExpression: "0 0 * * *"
+		misfirePolicy: "3"
+		concurrent: "1"
+		status: "1"
+		createTime: SEED_TIME
+		remark: "Paused sample job"
+	}]
+}
+
+/// Builds the complete pre-seeded dataset with configured Argon2id / BCrypt cost parameters.
+pub fun BuildSeedData(argon2MemKiB: U32, argon2Iter: U32, bcryptCost: I64) -> SeedData {
+	let adminHash = HashSeedArgon2("admin123", argon2MemKiB, argon2Iter)
+	let legacyBcryptHash = HashSeedBcrypt("legacy123", bcryptCost)
+
+	let users: List[SysUser] = [SysUser{
+		userId: 1
+		deptId: 103
+		userName: "admin"
+		nickName: "Lin Admin"
+		email: "admin@ruoyi-lin.dev"
+		phonenumber: "15888888888"
+		sex: "0"
+		password: adminHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Super Admin"
+		roleIds: [1]
+		postIds: [1]
+	}, SysUser{
+		userId: 2
+		deptId: 101
+		userName: "deptmgr"
+		nickName: "HQ Manager"
+		email: "hq@ruoyi-lin.dev"
+		phonenumber: "15888888881"
+		sex: "0"
+		password: adminHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Dept+Child Scope"
+		roleIds: [2]
+		postIds: [2]
+	}, SysUser{
+		userId: 3
+		deptId: 103
+		userName: "common"
+		nickName: "R&D Engineer"
+		email: "rd@ruoyi-lin.dev"
+		phonenumber: "15888888883"
+		sex: "1"
+		password: adminHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Self Scope"
+		roleIds: [3]
+		postIds: [4]
+	}, SysUser{
+		userId: 4
+		deptId: 102
+		userName: "clouduser"
+		nickName: "Cloud Ops"
+		email: "cloud@ruoyi-lin.dev"
+		phonenumber: "15888888882"
+		sex: "0"
+		password: adminHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Cloud Branch User"
+		roleIds: [3]
+		postIds: [4]
+	}, SysUser{
+		userId: 5
+		deptId: 104
+		userName: "legacy"
+		nickName: "Legacy BCrypt User"
+		email: "legacy@ruoyi-lin.dev"
+		phonenumber: "15888888884"
+		sex: "0"
+		password: legacyBcryptHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "BCrypt -> Argon2id migration demo"
+		roleIds: [3]
+		postIds: [2]
+	}, SysUser{
+		userId: 6
+		deptId: 101
+		userName: "custom"
+		nickName: "Custom Scope User"
+		email: "custom@ruoyi-lin.dev"
+		phonenumber: "15888888886"
+		sex: "0"
+		password: adminHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Custom Dept 102 Scope"
+		roleIds: [4]
+		postIds: [4]
+	}, SysUser{
+		userId: 7
+		deptId: 101
+		userName: "deptonly"
+		nickName: "Dept Only User"
+		email: "deptonly@ruoyi-lin.dev"
+		phonenumber: "15888888887"
+		sex: "1"
+		password: adminHash
+		status: "0"
+		createTime: SEED_TIME
+		remark: "Dept 101 Only Scope"
+		roleIds: [5]
+		postIds: [4]
+	}]
+
+	let operLogs: List[SysOperLog] = [SysOperLog{
+		operId: 1
+		traceId: "01944000-0000-7000-8000-000000000001"
+		title: "系统初始化"
+		businessType: 0
+		method: "seed.Init"
+		requestMethod: "POST"
+		operName: "admin"
+		deptName: "R&D Platform"
+		operUrl: "/system/init"
+		operIp: "127.0.0.1"
+		status: 0
+		operTime: SEED_TIME
+		costTime: 2
+	}]
+
+	let loginInfors: List[SysLoginInfor] = [SysLoginInfor{
+		infoId: 1
+		traceId: "01944000-0000-7000-8000-000000000002"
+		userName: "admin"
+		ipaddr: "127.0.0.1"
+		browser: "Lin"
+		os: "Native"
+		status: "0"
+		msg: "系统初始化完成"
+		loginTime: SEED_TIME
+	}]
+
+	SeedData{
+		depts: SeedDepts()
+		users: users
+		posts: SeedPosts()
+		roles: SeedRoles()
+		menus: SeedMenus()
+		dictTypes: SeedDictTypes()
+		dictData: SeedDictData()
+		configs: SeedConfigs()
+		notices: SeedNotices()
+		operLogs: operLogs
+		loginInfors: loginInfors
+		jobs: SeedJobs()
+		jobLogs: []
+	}
+}

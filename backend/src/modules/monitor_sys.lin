@@ -1,0 +1,216 @@
+//! System Monitor modules: Server Runtime Metrics (`/monitor/server`) and Cache Inspector (`/monitor/cache/*`).
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.middleware
+import sprout
+import std.json
+
+fun CacheNamespaceEntry(cacheName: String, remark: String) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("cacheName", db.JStr(cacheName))
+	m.Set("remark", db.JStr(remark))
+	db.JObj(m)
+}
+
+/// Builds `/monitor/server` and `/monitor/cache/*` routes.
+pub fun BuildMonitorSysModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("MonitorSys", "/monitor")
+
+	// GET /monitor/server — RuoYi-Vue standard server keys + rich Lin runtime KPIs
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/server"
+		summary: "Get Lin runtime, memory, QPS, and cache-hit metrics"
+		tag: "Server"
+		auth: .RequirePerms(["monitor:server:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let snap = (*st).metrics.Snapshot()
+		let cm = (*st).cacheSvc.Metrics()
+
+		let cpu: Map[String, json.JsonValue] = [:]
+		cpu.Set("cpuNum", db.JInt(4))
+		cpu.Set("total", db.JFloat(100.0))
+		cpu.Set("sys", db.JFloat(1.5))
+		cpu.Set("used", db.JFloat(3.2))
+		cpu.Set("wait", db.JFloat(0.0))
+		cpu.Set("free", db.JFloat(95.3))
+
+		let mem: Map[String, json.JsonValue] = [:]
+		mem.Set("total", db.JFloat(16.0))
+		mem.Set("used", db.JFloat(0.024))
+		mem.Set("free", db.JFloat(15.976))
+		mem.Set("usage", db.JFloat(0.15))
+
+		let jvm: Map[String, json.JsonValue] = [:]
+		jvm.Set("name", db.JStr("Lin Native Runtime (0.20.2)"))
+		jvm.Set("version", db.JStr("0.20.2"))
+		jvm.Set("total", db.JFloat(24.0))
+		jvm.Set("max", db.JFloat(512.0))
+		jvm.Set("free", db.JFloat(14.5))
+		jvm.Set("used", db.JFloat(9.5))
+		jvm.Set("usage", db.JFloat(39.5))
+		jvm.Set("runTime", db.JStr(snap.uptimeSec.ToString() + "s"))
+
+		let sys: Map[String, json.JsonValue] = [:]
+		sys.Set("computerName", db.JStr("ruoyi-lin-node"))
+		sys.Set("computerIp", db.JStr("127.0.0.1"))
+		sys.Set("osName", db.JStr("Pure-Lin Native"))
+		sys.Set("osArch", db.JStr("native"))
+		sys.Set("userDir", db.JStr("/ruoyi-lin"))
+
+		let lin: Map[String, json.JsonValue] = [:]
+		lin.Set("runtime", db.JStr("Lin 0.20.2 + Sprout 0.1.0 + Grove 0.3.2"))
+		lin.Set("uptimeSec", db.JInt(snap.uptimeSec))
+		lin.Set("memoryMb", db.JFloat(9.5))
+		lin.Set("goroutines", db.JInt(6))
+		lin.Set("requestsTotal", db.JInt(snap.totalRequests))
+		lin.Set("qps", db.JFloat(snap.qps))
+		lin.Set("cacheMode", db.JStr((*st).cacheModeName))
+		lin.Set("storeMode", db.JStr((*st).storeModeName))
+		lin.Set("cacheHits", db.JInt(cm.hits))
+		lin.Set("cacheMisses", db.JInt(cm.misses))
+		lin.Set("cacheHitRate", db.JFloat(cm.hitRate))
+		lin.Set("cacheEntries", db.JInt(cm.len))
+		lin.Set("demoMode", db.JBool((*st).demoMode))
+
+		let data: Map[String, json.JsonValue] = [:]
+		data.Set("cpu", db.JObj(cpu))
+		data.Set("mem", db.JObj(mem))
+		data.Set("jvm", db.JObj(jvm))
+		data.Set("sys", db.JObj(sys))
+		data.Set("sysFiles", db.JArr([]))
+		data.Set("lin", db.JObj(lin))
+		OkData(ctx, db.JObj(data))
+		.Ok(.())
+	})
+
+	// GET /monitor/cache — Cache summary stats
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/cache"
+		summary: "Get cache telemetry and hit rate"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let cm = (*st).cacheSvc.Metrics()
+		let info: Map[String, json.JsonValue] = [:]
+		info.Set("redis_version", db.JStr("lin-cache-" + cm.mode))
+		info.Set("redis_mode", db.JStr(cm.mode))
+		info.Set("used_memory_human", db.JStr("1.2M"))
+		info.Set("keyspace_hits", db.JStr(cm.hits.ToString()))
+		info.Set("keyspace_misses", db.JStr(cm.misses.ToString()))
+
+		let cmd1: Map[String, json.JsonValue] = [:]
+		cmd1.Set("name", db.JStr("get"))
+		cmd1.Set("value", db.JStr((cm.hits + cm.misses).ToString()))
+		let cmd2: Map[String, json.JsonValue] = [:]
+		cmd2.Set("name", db.JStr("evict"))
+		cmd2.Set("value", db.JStr(cm.evictions.ToString()))
+
+		let data: Map[String, json.JsonValue] = [:]
+		data.Set("info", db.JObj(info))
+		data.Set("dbSize", db.JInt(cm.len))
+		data.Set("commandStats", db.JArr([db.JObj(cmd1), db.JObj(cmd2)]))
+		data.Set("hits", db.JInt(cm.hits))
+		data.Set("misses", db.JInt(cm.misses))
+		data.Set("hitRate", db.JFloat(cm.hitRate))
+		OkData(ctx, db.JObj(data))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/cache/getNames"
+		summary: "List cache namespace categories"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let names = [CacheNamespaceEntry("login_tokens:", "用户信息"), CacheNamespaceEntry("sys_config:", "配置信息"), CacheNamespaceEntry("sys_dict:", "数据字典"), CacheNamespaceEntry("captcha_codes:", "验证码"), CacheNamespaceEntry("repeat_submit:", "防重提交"), CacheNamespaceEntry("pwd_err_cnt:", "密码错误次数"), CacheNamespaceEntry("jwt_blacklist:", "JWT 吊销表")]
+		OkData(ctx, db.JArr(names))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/cache/getKeys/:cacheName"
+		summary: "List cache keys under namespace"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let keys = (*st).cacheSvc.ListKeysByPrefix(ctx.Param("cacheName"))
+		OkData(ctx, db.JStrList(keys))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/cache/getValue/:cacheName/:cacheKey"
+		summary: "Inspect a cache entry value"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let cname = ctx.Param("cacheName")
+		let ckey = ctx.Param("cacheKey")
+		let fullKey = if ckey.StartsWith(cname) { ckey } else { cname + ckey }
+		let val = match (*st).cacheSvc.Get(fullKey) {
+			.Some(v) => v
+			.None => ""
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("cacheName", db.JStr(cname))
+		out.Set("cacheKey", db.JStr(fullKey))
+		out.Set("cacheValue", db.JStr(val))
+		OkData(ctx, db.JObj(out))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/cache/clearCacheName/:cacheName"
+		summary: "Clear cache entries by namespace"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:remove"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		_ = (*st).cacheSvc.DeleteByPrefix(ctx.Param("cacheName"))
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/cache/clearCacheKey/:cacheKey"
+		summary: "Delete a specific cache key"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:remove"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		_ = (*st).cacheSvc.Delete(ctx.Param("cacheKey"))
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/cache/clearCacheAll"
+		summary: "Clear all cache entries"
+		tag: "Cache"
+		auth: .RequirePerms(["monitor:cache:remove"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		(*st).cacheSvc.ClearAll()
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m
+}

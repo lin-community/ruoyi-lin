@@ -1,0 +1,535 @@
+//! Concurrency-safe in-memory `MemoryStore`: core state, 5-level `DataScope`, and User CRUD.
+
+import sprout
+import std.strings
+
+struct MemoryState {
+	depts: List[SysDept]
+	users: List[SysUser]
+	posts: List[SysPost]
+	roles: List[SysRole]
+	menus: List[SysMenu]
+	dictTypes: List[SysDictType]
+	dictData: List[SysDictData]
+	configs: List[SysConfig]
+	notices: List[SysNotice]
+	operLogs: List[SysOperLog]
+	loginInfors: List[SysLoginInfor]
+	onlineUsers: List[OnlineUser]
+	jobs: List[SysJob]
+	jobLogs: List[SysJobLog]
+	nextUserId: I64
+	nextDeptId: I64
+	nextPostId: I64
+	nextRoleId: I64
+	nextMenuId: I64
+	nextDictId: I64
+	nextDictCode: I64
+	nextConfigId: I64
+	nextNoticeId: I64
+	nextOperId: I64
+	nextLoginId: I64
+	nextJobId: I64
+	nextJobLogId: I64
+}
+
+/// Thread-safe in-memory RuoYi repository backed by heap-boxed state and a `Channel[Bool](1)` mutex.
+pub struct MemoryStore {
+	state: ^MemoryState
+	lock: Channel[Bool]
+}
+
+fun PaginateBounds(total: I64, pq: PageQuery) -> struct(I64, I64) {
+	let pageNum = if pq.pageNum < 1 { 1 } else { pq.pageNum }
+	let pageSize = if pq.pageSize < 1 {
+		10
+	} else if pq.pageSize > 200 {
+		200
+	} else {
+		pq.pageSize
+	}
+	let start = (pageNum - 1) * pageSize
+	if start >= total { return .(total, total) }
+	let end = if start + pageSize > total { total } else { start + pageSize }
+	.(start, end)
+}
+
+fun MatchesSubstr(haystack: String, needle: String) -> Bool {
+	if needle.Len() == 0 { return true }
+	haystack.ToAsciiLower().Contains(needle.ToAsciiLower())
+}
+
+fun CollectDeptAndChildrenLocked(depts: List[SysDept], rootDeptId: I64) -> List[I64] {
+	let out: List[I64] = []
+	if rootDeptId <= 0 { return out }
+	let needle = "," + rootDeptId.ToString() + ","
+	let suffix = "," + rootDeptId.ToString()
+	var i: I64 = 0
+	for i < depts.Len() {
+		let d = depts[i]
+		if d.delFlag == "0" {
+			if d.deptId == rootDeptId || d.ancestors.Contains(needle) || d.ancestors.EndsWith(suffix) {
+				out.Push(d.deptId)
+			}
+		}
+		i += 1
+	}
+	out
+}
+
+/// Checks whether a user record is visible under a resolved 5-level `DataScopeContext`.
+pub fun UserVisibleInScope(u: SysUser, scope: DataScopeContext) -> Bool {
+	if scope.isAdmin || scope.dataScope == DATA_SCOPE_ALL { return true }
+	if scope.dataScope == DATA_SCOPE_CUSTOM {
+		return ContainsI64(scope.customDeptIds, u.deptId)
+	}
+	if scope.dataScope == DATA_SCOPE_DEPT { return u.deptId == scope.deptId }
+	if scope.dataScope == DATA_SCOPE_DEPT_AND_CHILD {
+		return ContainsI64(scope.deptAndChildIds, u.deptId)
+	}
+	u.userId == scope.userId
+}
+
+/// Checks whether a department record is visible under a resolved 5-level `DataScopeContext`.
+pub fun DeptVisibleInScope(d: SysDept, scope: DataScopeContext) -> Bool {
+	if scope.isAdmin || scope.dataScope == DATA_SCOPE_ALL { return true }
+	if scope.dataScope == DATA_SCOPE_CUSTOM {
+		return ContainsI64(scope.customDeptIds, d.deptId)
+	}
+	if scope.dataScope == DATA_SCOPE_DEPT { return d.deptId == scope.deptId }
+	if scope.dataScope == DATA_SCOPE_DEPT_AND_CHILD {
+		return ContainsI64(scope.deptAndChildIds, d.deptId)
+	}
+	d.deptId == scope.deptId
+}
+
+def MemoryStore {
+	/// Creates a pre-seeded `MemoryStore` ready for zero-dependency startup and CI tests.
+	pub fun NewSeeded(argon2MemKiB: U32, argon2Iter: U32, bcryptCost: I64) -> MemoryStore {
+		let seed = BuildSeedData(argon2MemKiB, argon2Iter, bcryptCost)
+		let lock = Channel[Bool].New(1)
+		_ = lock.TrySend(true)
+		MemoryStore{
+			state: box MemoryState{
+				depts: seed.depts
+				users: seed.users
+				posts: seed.posts
+				roles: seed.roles
+				menus: seed.menus
+				dictTypes: seed.dictTypes
+				dictData: seed.dictData
+				configs: seed.configs
+				notices: seed.notices
+				operLogs: seed.operLogs
+				loginInfors: seed.loginInfors
+				onlineUsers: []
+				jobs: seed.jobs
+				jobLogs: seed.jobLogs
+				nextUserId: 100
+				nextDeptId: 200
+				nextPostId: 20
+				nextRoleId: 100
+				nextMenuId: 2000
+				nextDictId: 100
+				nextDictCode: 100
+				nextConfigId: 100
+				nextNoticeId: 100
+				nextOperId: 100
+				nextLoginId: 100
+				nextJobId: 100
+				nextJobLogId: 100
+			}
+			lock: lock
+		}
+	}
+
+	/// Resolves the effective 5-level `DataScopeContext` for `userId` (widest scope across roles).
+	pub fun ResolveDataScope(self, userId: I64) -> DataScopeContext {
+		_ = <-self.lock
+		let st = self.state
+		var foundUser: ?SysUser = .None
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId && (*st).users[i].delFlag == "0" {
+				foundUser = .Some((*st).users[i])
+				break
+			}
+			i += 1
+		}
+		let u = match foundUser {
+			.Some(v) => v
+			.None => {
+				_ = self.lock.TrySend(true)
+				return DataScopeContext{
+					userId: userId
+					deptId: 0
+					isAdmin: false
+					dataScope: DATA_SCOPE_SELF
+					customDeptIds: []
+					deptAndChildIds: []
+				}
+			}
+		}
+		if u.userId == 1 || ContainsI64(u.roleIds, 1) {
+			_ = self.lock.TrySend(true)
+			return DataScopeContext{
+				userId: u.userId
+				deptId: u.deptId
+				isAdmin: true
+				dataScope: DATA_SCOPE_ALL
+				customDeptIds: []
+				deptAndChildIds: []
+			}
+		}
+		var bestScope = DATA_SCOPE_SELF
+		let customDepts: List[I64] = []
+		var ri: I64 = 0
+		for ri < (*st).roles.Len() {
+			let r = (*st).roles[ri]
+			if r.delFlag == "0" && r.status == "0" && ContainsI64(u.roleIds, r.roleId) {
+				let ds = ParseDataScopeInt(r.dataScope)
+				if ds < bestScope {
+					bestScope = ds
+				}
+				if ds == DATA_SCOPE_CUSTOM {
+					var di: I64 = 0
+					for di < r.deptIds.Len() {
+						if !ContainsI64(customDepts, r.deptIds[di]) {
+							customDepts.Push(r.deptIds[di])
+						}
+						di += 1
+					}
+				}
+			}
+			ri += 1
+		}
+		let deptAndChild = CollectDeptAndChildrenLocked((*st).depts, u.deptId)
+		_ = self.lock.TrySend(true)
+		DataScopeContext{
+			userId: u.userId
+			deptId: u.deptId
+			isAdmin: false
+			dataScope: bestScope
+			customDeptIds: customDepts
+			deptAndChildIds: deptAndChild
+		}
+	}
+
+	pub fun FindUserByName(self, userName: String) -> ?SysUser {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysUser = .None
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			let u = (*st).users[i]
+			if u.delFlag == "0" && u.userName == userName {
+				res = .Some(u)
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun FindUserById(self, userId: I64) -> ?SysUser {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysUser = .None
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			let u = (*st).users[i]
+			if u.delFlag == "0" && u.userId == userId {
+				res = .Some(u)
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun UpdateUserPassword(self, userId: I64, newHash: String) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var updated = false
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId && (*st).users[i].delFlag == "0" {
+				var u = (*st).users[i]
+				u.password = newHash
+				(*st).users[i] = u
+				updated = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		updated
+	}
+
+	pub fun UpdateUserLoginMeta(self, userId: I64, ip: String, ts: String) {
+		_ = <-self.lock
+		let st = self.state
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId {
+				var u = (*st).users[i]
+				u.loginIp = ip
+				u.loginDate = ts
+				(*st).users[i] = u
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun ListUsers(self, userName: String, phonenumber: String, status: String, deptId: I64, scope: DataScopeContext, pq: PageQuery) -> PageResult[SysUser] {
+		_ = <-self.lock
+		let st = self.state
+		let filterDepts = if deptId > 0 { CollectDeptAndChildrenLocked((*st).depts, deptId) } else { List[I64].New() }
+		let matched: List[SysUser] = []
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			let u = (*st).users[i]
+			if u.delFlag == "0" && UserVisibleInScope(u, scope) {
+				let okName = MatchesSubstr(u.userName, userName)
+				let okPhone = MatchesSubstr(u.phonenumber, phonenumber)
+				let okStatus = status.Len() == 0 || u.status == status
+				let okDept = deptId <= 0 || ContainsI64(filterDepts, u.deptId)
+				if okName && okPhone && okStatus && okDept {
+					matched.Push(u)
+				}
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysUser].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysUser].Of(page, total)
+	}
+
+	pub fun CreateUser(self, input: SysUser) -> SysUser ! sprout.AppError {
+		_ = <-self.lock
+		let st = self.state
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].delFlag == "0" && (*st).users[i].userName == input.userName {
+				_ = self.lock.TrySend(true)
+				return .Err(sprout.AppError.Conflict("username already exists: " + input.userName))
+			}
+			i += 1
+		}
+		var u = input
+		let id = (*st).nextUserId
+		(*st).nextUserId = id + 1
+		u.userId = id
+		u.delFlag = "0"
+		(*st).users.Push(u)
+		_ = self.lock.TrySend(true)
+		.Ok(u)
+	}
+
+	pub fun UpdateUser(self, patch: SysUser) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == patch.userId && (*st).users[i].delFlag == "0" {
+				var cur = (*st).users[i]
+				if patch.deptId > 0 {
+					cur.deptId = patch.deptId
+				}
+				if patch.nickName.Len() > 0 {
+					cur.nickName = patch.nickName
+				}
+				cur.email = patch.email
+				cur.phonenumber = patch.phonenumber
+				if patch.sex.Len() > 0 {
+					cur.sex = patch.sex
+				}
+				if patch.status.Len() > 0 {
+					cur.status = patch.status
+				}
+				cur.remark = patch.remark
+				if patch.roleIds.Len() > 0 {
+					cur.roleIds = patch.roleIds
+				}
+				if patch.postIds.Len() > 0 {
+					cur.postIds = patch.postIds
+				}
+				(*st).users[i] = cur
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun UpdateUserStatus(self, userId: I64, status: String) -> Unit ! sprout.AppError {
+		if userId == 1 {
+			return .Err(sprout.AppError.Forbidden("cannot modify super administrator status"))
+		}
+		_ = <-self.lock
+		let st = self.state
+		var found = false
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId && (*st).users[i].delFlag == "0" {
+				var u = (*st).users[i]
+				u.status = status
+				(*st).users[i] = u
+				found = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		if !found { return .Err(sprout.AppError.NotFound("user not found")) }
+		.Ok(.())
+	}
+
+	pub fun SetUserRoles(self, userId: I64, roleIds: List[I64]) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId && (*st).users[i].delFlag == "0" {
+				var u = (*st).users[i]
+				u.roleIds = roleIds
+				(*st).users[i] = u
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteUsers(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ContainsI64(ids, 1) {
+			return .Err(sprout.AppError.Forbidden("cannot delete super administrator"))
+		}
+		_ = <-self.lock
+		let st = self.state
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if ContainsI64(ids, (*st).users[i].userId) {
+				var u = (*st).users[i]
+				u.delFlag = "2"
+				(*st).users[i] = u
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		.Ok(.())
+	}
+
+	pub fun GetUserRolesAndPerms(self, userId: I64) -> struct(List[SysRole], List[String]) {
+		_ = <-self.lock
+		let st = self.state
+		var uRoleIds: List[I64] = []
+		var isAdmin = userId == 1
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId && (*st).users[i].delFlag == "0" {
+				uRoleIds = (*st).users[i].roleIds
+				if ContainsI64(uRoleIds, 1) {
+					isAdmin = true
+				}
+				break
+			}
+			i += 1
+		}
+		let userRoles: List[SysRole] = []
+		let allowedMenuIds: List[I64] = []
+		i = 0
+		for i < (*st).roles.Len() {
+			let r = (*st).roles[i]
+			if r.delFlag == "0" && ContainsI64(uRoleIds, r.roleId) {
+				userRoles.Push(r)
+				var mi: I64 = 0
+				for mi < r.menuIds.Len() {
+					if !ContainsI64(allowedMenuIds, r.menuIds[mi]) {
+						allowedMenuIds.Push(r.menuIds[mi])
+					}
+					mi += 1
+				}
+			}
+			i += 1
+		}
+		let perms: List[String] = []
+		if isAdmin {
+			perms.Push("*:*:*")
+		} else {
+			i = 0
+			for i < (*st).menus.Len() {
+				let m = (*st).menus[i]
+				if m.status == "0" && m.perms.Len() > 0 && ContainsI64(allowedMenuIds, m.menuId) {
+					if !ContainsStr(perms, m.perms) {
+						perms.Push(m.perms)
+					}
+				}
+				i += 1
+			}
+		}
+		_ = self.lock.TrySend(true)
+		.(userRoles, perms)
+	}
+
+	pub fun GetMenusForUser(self, userId: I64) -> List[SysMenu] {
+		_ = <-self.lock
+		let st = self.state
+		var isAdmin = userId == 1
+		var uRoleIds: List[I64] = []
+		var i: I64 = 0
+		for i < (*st).users.Len() {
+			if (*st).users[i].userId == userId && (*st).users[i].delFlag == "0" {
+				uRoleIds = (*st).users[i].roleIds
+				if ContainsI64(uRoleIds, 1) {
+					isAdmin = true
+				}
+				break
+			}
+			i += 1
+		}
+		let allowedMenuIds: List[I64] = []
+		if !isAdmin {
+			i = 0
+			for i < (*st).roles.Len() {
+				let r = (*st).roles[i]
+				if r.delFlag == "0" && r.status == "0" && ContainsI64(uRoleIds, r.roleId) {
+					var mi: I64 = 0
+					for mi < r.menuIds.Len() {
+						allowedMenuIds.Push(r.menuIds[mi])
+						mi += 1
+					}
+				}
+				i += 1
+			}
+		}
+		let out: List[SysMenu] = []
+		i = 0
+		for i < (*st).menus.Len() {
+			let m = (*st).menus[i]
+			if m.status == "0" && (isAdmin || ContainsI64(allowedMenuIds, m.menuId)) {
+				out.Push(m)
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		out
+	}
+}

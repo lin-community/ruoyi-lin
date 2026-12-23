@@ -1,0 +1,104 @@
+//! RuoYi-Lin Pure-Lin Enterprise RBAC Backend entrypoint.
+//!
+//! Wires `RuoyiConfig` -> Store (`MemoryStore` / `KvStore` / `MysqlStore`) & Cache
+//! (`cache.Cache` / `redis.Pool`) -> `SproutApp.Build()` (Fail-Closed!) -> 14 RuoYi modules
+//! + explicit `cron` whitelist -> `MountStaticSpa("/", cfg.staticDir, "index.html")` ->
+//! graceful LIFO shutdown (`cron` -> `web` -> `log`).
+
+import grove.log
+import ruoyi_backend.db
+import ruoyi_backend.jobs
+import ruoyi_backend.middleware
+import ruoyi_backend.modules
+import ruoyi_backend.security
+import sprout
+import std.time
+
+/// Initialized RuoYi runtime bundle returned by `BootstrapRuoyi`.
+pub struct RuoyiRuntime {
+	pub state: ^modules.AppState
+	pub app: sprout.SproutApp
+}
+
+/// Initializes all backend subsystems and builds the fail-closed `SproutApp`.
+pub fun BootstrapRuoyi(cfg: RuoyiConfig) -> RuoyiRuntime ! sprout.AppError {
+	let logger = match log.Logger.New(log.LogOptions.Default()) {
+		.Ok(l) => l
+		.Err(e) => return .Err(sprout.AppError.Internal("logger init failed: " + e.ToString()))
+	}
+
+	let memStore = db.MemoryStore.NewSeeded(cfg.argon2MemoryKiB, cfg.argon2Iterations, cfg.bcryptCost)
+	var kvAdapter: ?db.KvStore = .None
+	if cfg.storeMode == .Kv {
+		let kvs = try db.KvStore.Open(cfg.kvPath, memStore)
+		kvAdapter = .Some(kvs)
+	}
+
+	let cacheSvc = match cfg.cacheMode {
+		.Memory => try security.CacheService.NewMemory(4096)
+		.Redis => try security.CacheService.NewRedis(cfg.redisAddr, cfg.redisPassword)
+	}
+
+	let authSvc = try security.AuthService.New(cfg.jwtSecret, cfg.jwtTtlSec, cfg.maxLoginFailures, cfg.lockDurationMs, cacheSvc, memStore)
+
+	let jobReg = jobs.JobRegistry.New(memStore, cacheSvc)
+	let st = box modules.AppState{
+		store: memStore
+		kvStore: kvAdapter
+		cacheSvc: cacheSvc
+		authSvc: authSvc
+		pwPolicy: security.PasswordPolicy.New(cfg.argon2MemoryKiB, cfg.argon2Iterations)
+		jobReg: jobReg
+		metrics: middleware.RuntimeMetrics.New()
+		idGen: sprout.UuidV7Generator.New()
+		logger: logger
+		demoMode: cfg.demoMode
+		captchaEnabled: cfg.captchaEnabled
+		repeatSubmitWindowMs: cfg.repeatSubmitWindowMs
+		maxUploadBytes: cfg.maxUploadBytes
+		uploadDir: cfg.uploadDir
+		storeModeName: cfg.storeMode.ToString()
+		cacheModeName: cfg.cacheMode.ToString()
+	}
+
+	let app = try modules.BuildRuoyiApp(st, cfg.ToBootSecurityOptions(), cfg.staticDir)
+	.Ok(RuoyiRuntime{ state: st; app: app })
+}
+
+pub fun Main() {
+	let cfg = RuoyiConfig.FromEnv()
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			Println("ruoyi-lin startup aborted (fail-closed): " + e.ToString())
+			return
+		}
+	}
+
+	match (*rt.state).jobReg.Start() {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("ruoyi-lin cron start failed: " + e.ToString())
+			return
+		}
+	}
+
+	let srv = match rt.app.Start(cfg.addr) {
+		.Ok(s) => s
+		.Err(e) => {
+			(*rt.state).jobReg.Stop()
+			Println("ruoyi-lin server bind failed: " + e.ToString())
+			return
+		}
+	}
+
+	(*rt.state).logger.Info("ruoyi-lin backend listening", log.Str("addr", srv.Addr()), log.Str("store", cfg.storeMode.ToString()), log.Str("cache", cfg.cacheMode.ToString()))
+
+	// Block cleanly until process termination signal; LIFO shutdown runs via defer.
+	defer {
+		rt.app.Close(srv)
+	}
+	for true {
+		time.SleepMillis(60_000)
+	}
+}

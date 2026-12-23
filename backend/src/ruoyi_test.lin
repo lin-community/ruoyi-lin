@@ -1,0 +1,390 @@
+//! Comprehensive zero-port `sprout.TestClient` functional test suite covering all 14 RuoYi modules,
+//! `BCrypt -> Argon2id` transparent password upgrade, `xlsx` export round-trip, `KvStore` snapshot,
+//! and parameterized `MysqlStore` `sql_builder` verification.
+
+@file:When(BuildTarget.IS_TEST)
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.security
+import sprout
+import std.encoding
+import std.json
+import std.testing
+import xlsx
+
+fun TestCfg(uploadDir: String, captchaEnabled: Bool, demoMode: Bool) -> RuoyiConfig {
+	var cfg = RuoyiConfig.Default()
+	cfg.staticDir = ""
+	cfg.uploadDir = uploadDir
+	cfg.captchaEnabled = captchaEnabled
+	cfg.demoMode = demoMode
+	cfg.argon2MemoryKiB = 64u32
+	cfg.argon2Iterations = 1u32
+	cfg.bcryptCost = 4
+	cfg.repeatSubmitWindowMs = 0
+	cfg
+}
+
+fun AdminPrincipal() -> sprout.Principal {
+	sprout.Principal{
+		subject: "admin"
+		tenantId: "1"
+		deptId: "103"
+		roles: ["admin"]
+		perms: db.AllPermissions()
+		dataScope: db.DATA_SCOPE_ALL
+	}
+}
+
+fun MakeJsonReq(method: String, path: String, body: String, token: String) -> web.TestRequest {
+	let hdrs: Map[String, String] = [:]
+	hdrs.Set("Content-Type", "application/json")
+	if token.Len() > 0 {
+		hdrs.Set("Authorization", "Bearer " + token)
+	}
+	let bs = List[U8].WithCapacity(body.Len())
+	bs.AppendSlice(body.Bytes())
+	web.TestRequest{
+		method: method
+		path: path
+		headers: hdrs
+		body: bs
+	}
+}
+
+fun ParseJsonObj(t: ^testing.Test, raw: String) -> Map[String, json.JsonValue] {
+	let v = match json.Parse(raw) {
+		.Ok(val) => val
+		.Err(e) => {
+			t.Assert(false, "expected valid JSON, got error: " + e.ToString() + " body=" + raw)
+			return [:]
+		}
+	}
+	match v {
+		.Obj(m) => m
+		_ => {
+			t.Assert(false, "expected JSON object, got: " + raw)
+			[:]
+		}
+	}
+}
+
+fun JFieldInt(m: Map[String, json.JsonValue], key: String) -> I64 {
+	match m.Get(key) {
+		.Some(v) => match v {
+			.Int(n) => n
+			_ => -1
+		}
+		.None => -1
+	}
+}
+
+fun JFieldStr(m: Map[String, json.JsonValue], key: String) -> String {
+	match m.Get(key) {
+		.Some(v) => match v {
+			.Str(s) => s
+			_ => ""
+		}
+		.None => ""
+	}
+}
+
+@Test
+fun TestCaptchaAndBcryptToArgon2TransparentUpgrade(t: ^testing.Test) {
+	let cfg = TestCfg(t.TempDir(), true, false)
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let client = sprout.TestClient.New(rt.app)
+
+	// 1. Verify GET /captchaImage returns valid PNG base64 + SecureToken256 uuid
+	let capResp = client.Send(MakeJsonReq("GET", "/captchaImage", "", ""))
+	t.Equal(capResp.status, 200, "captchaImage status 200")
+	let capObj = ParseJsonObj(t, capResp.Text())
+	let uuid = JFieldStr(capObj, "uuid")
+	let imgB64 = JFieldStr(capObj, "img")
+	t.Assert(uuid.Len() >= 32, "captcha uuid should be 256-bit token")
+	let decoded = match encoding.Base64Decode(imgB64) {
+		.Ok(bs) => bs
+		.Err(e) => {
+			t.Assert(false, "base64 decode failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(sprout.DetectUploadMagic(decoded.AsSlice()), sprout.UploadKind.Png, "captcha image must be valid PNG")
+
+	// 2. Verify legacy user starts with legacy BCrypt ($2b$) hash
+	let beforeUser = match (*rt.state).store.FindUserByName("legacy") {
+		.Some(u) => u
+		.None => {
+			t.Assert(false, "seed legacy user missing")
+			return
+		}
+	}
+	t.Assert(security.IsLegacyBcryptHash(beforeUser.password), "legacy user must start with $2b$ BCrypt hash")
+
+	// Read answer from cache for deterministic login test
+	let answer = match (*rt.state).cacheSvc.Get("captcha_codes:" + uuid) {
+		.Some(v) => v
+		.None => {
+			t.Assert(false, "captcha answer missing in cache")
+			return
+		}
+	}
+
+	// 3. Login as legacy/legacy123 with captcha -> succeeds & upgrades hash transparently to $argon2id$
+	let loginBody = "{\"username\":\"legacy\",\"password\":\"legacy123\",\"code\":\"" + answer + "\",\"uuid\":\"" + uuid + "\"}"
+	let loginResp = client.Send(MakeJsonReq("POST", "/login", loginBody, ""))
+	t.Equal(loginResp.status, 200, "legacy BCrypt login must succeed")
+	let loginObj = ParseJsonObj(t, loginResp.Text())
+	let token = JFieldStr(loginObj, "token")
+	t.Assert(token.Len() > 20, "login must return JWT token")
+
+	// Replaying the same captcha must fail (single-use)
+	let replayResp = client.Send(MakeJsonReq("POST", "/login", loginBody, ""))
+	t.Equal(replayResp.status, 400, "replayed captcha must be rejected")
+
+	// Verify stored password hash is now $argon2id$!
+	let afterUser = match (*rt.state).store.FindUserByName("legacy") {
+		.Some(u) => u
+		.None => {
+			t.Assert(false, "legacy user missing after upgrade")
+			return
+		}
+	}
+	t.Assert(security.IsArgon2idHash(afterUser.password), "legacy password must transparently upgrade to $argon2id$")
+
+	// 4. Verify JWT works on GET /getInfo and GET /getRouters, then POST /logout revokes jti
+	let infoResp = client.Send(MakeJsonReq("GET", "/getInfo", "", token))
+	t.Equal(infoResp.status, 200, "getInfo with JWT must succeed")
+	let routersResp = client.Send(MakeJsonReq("GET", "/getRouters", "", token))
+	t.Equal(routersResp.status, 200, "getRouters with JWT must succeed")
+
+	let logoutResp = client.Send(MakeJsonReq("POST", "/logout", "", token))
+	t.Equal(logoutResp.status, 200, "logout must succeed")
+
+	let afterLogoutResp = client.Send(MakeJsonReq("GET", "/getInfo", "", token))
+	t.Equal(afterLogoutResp.status, 401, "revoked token after logout must return 401")
+}
+
+@Test
+fun TestAll14ModulesCrudAndXlsxExport(t: ^testing.Test) {
+	let cfg = TestCfg(t.TempDir(), false, false)
+	let rt = match BootstrapRuoyi(cfg) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Assert(false, "bootstrap failed: " + e.ToString())
+			return
+		}
+	}
+	let admin = sprout.TestClient.New(rt.app).AsPrincipal(AdminPrincipal())
+
+	// 1. User CRUD + deptTree + profile + XLSX export round-trip
+	let uList = admin.Send(MakeJsonReq("GET", "/system/user/list?pageNum=1&pageSize=10", "", ""))
+	t.Equal(uList.status, 200, "user list 200")
+	t.Assert(JFieldInt(ParseJsonObj(t, uList.Text()), "total") >= 7, "seeded users >= 7")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/user/deptTree", "", "")).status, 200, "deptTree 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/user/profile", "", "")).status, 200, "profile 200")
+
+	let uCreate = admin.Send(MakeJsonReq("POST", "/system/user", "{\"userName\":\"alice_new\",\"nickName\":\"Alice\",\"deptId\":103,\"email\":\"alice@test.dev\",\"roleIds\":[3]}", ""))
+	t.Equal(uCreate.status, 200, "create user 200")
+	let createdUserObj = match ParseJsonObj(t, uCreate.Text()).Get("data") {
+		.Some(.Obj(m)) => m
+		_ => Map[String, json.JsonValue].New()
+	}
+	let newUid = JFieldInt(createdUserObj, "userId")
+	t.Assert(newUid >= 100, "new user id assigned")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/user/" + newUid.ToString(), "", "")).status, 200, "get user detail 200")
+	t.Equal(admin.Send(MakeJsonReq("PUT", "/system/user", "{\"userId\":" + newUid.ToString() + ",\"nickName\":\"Alice Updated\"}", "")).status, 200, "update user 200")
+	t.Equal(admin.Send(MakeJsonReq("PUT", "/system/user/changeStatus", "{\"userId\":" + newUid.ToString() + ",\"status\":\"1\"}", "")).status, 200, "change user status 200")
+	t.Equal(admin.Send(MakeJsonReq("PUT", "/system/user/resetPwd", "{\"userId\":" + newUid.ToString() + ",\"password\":\"NewPass123\"}", "")).status, 200, "reset user pwd 200")
+
+	// XLSX export round-trip verification!
+	let exportResp = admin.Send(MakeJsonReq("POST", "/system/user/export", "", ""))
+	t.Equal(exportResp.status, 200, "user xlsx export 200")
+	let wb = match xlsx.Read(exportResp.body) {
+		.Ok(w) => w
+		.Err(e) => {
+			t.Assert(false, "xlsx round-trip read failed: " + e.ToString())
+			return
+		}
+	}
+	let sheetIdx = match wb.SheetIndex("Users") {
+		.Some(idx) => idx
+		.None => {
+			t.Assert(false, "Users sheet missing in exported xlsx")
+			return
+		}
+	}
+	let hdrCell = match wb.GetCell(sheetIdx, 1, 2) {
+		.Ok(c) => c.ToString()
+		.Err(_) => ""
+	}
+	let firstUserCell = match wb.GetCell(sheetIdx, 2, 2) {
+		.Ok(c) => c.ToString()
+		.Err(_) => ""
+	}
+	t.Equal(hdrCell, "User Name", "xlsx header cell round-trip")
+	t.Equal(firstUserCell, "admin", "xlsx data row round-trip")
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/system/user/" + newUid.ToString(), "", "")).status, 200, "delete user 200")
+
+	// 2. Dept CRUD + exclude
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/dept/list", "", "")).status, 200, "dept list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/dept/list/exclude/101", "", "")).status, 200, "dept exclude 200")
+	let dCreate = admin.Send(MakeJsonReq("POST", "/system/dept", "{\"parentId\":102,\"deptName\":\"AI Lab\",\"orderNum\":3}", ""))
+	t.Equal(dCreate.status, 200, "dept create 200")
+	let newDeptId = match ParseJsonObj(t, dCreate.Text()).Get("data") {
+		.Some(.Obj(m)) => JFieldInt(m, "deptId")
+		_ => 0
+	}
+	t.Equal(admin.Send(MakeJsonReq("PUT", "/system/dept", "{\"deptId\":" + newDeptId.ToString() + ",\"parentId\":102,\"deptName\":\"AI Lab v2\"}", "")).status, 200, "dept update 200")
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/system/dept/" + newDeptId.ToString(), "", "")).status, 200, "dept delete 200")
+
+	// 3. Post CRUD
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/post/list", "", "")).status, 200, "post list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/post/optionselect", "", "")).status, 200, "post optionselect 200")
+	let pCreate = admin.Send(MakeJsonReq("POST", "/system/post", "{\"postCode\":\"qa\",\"postName\":\"QA Lead\",\"postSort\":5}", ""))
+	t.Equal(pCreate.status, 200, "post create 200")
+	let newPostId = match ParseJsonObj(t, pCreate.Text()).Get("data") {
+		.Some(.Obj(m)) => JFieldInt(m, "postId")
+		_ => 0
+	}
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/system/post/" + newPostId.ToString(), "", "")).status, 200, "post delete 200")
+
+	// 4. Menu CRUD + treeselect
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/menu/list", "", "")).status, 200, "menu list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/menu/treeselect", "", "")).status, 200, "menu treeselect 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/menu/roleMenuTreeselect/1", "", "")).status, 200, "roleMenuTreeselect 200")
+	let mCreate = admin.Send(MakeJsonReq("POST", "/system/menu", "{\"parentId\":1,\"menuName\":\"Audit\",\"path\":\"audit\",\"menuType\":\"C\"}", ""))
+	t.Equal(mCreate.status, 200, "menu create 200")
+	let newMenuId = match ParseJsonObj(t, mCreate.Text()).Get("data") {
+		.Some(.Obj(m)) => JFieldInt(m, "menuId")
+		_ => 0
+	}
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/system/menu/" + newMenuId.ToString(), "", "")).status, 200, "menu delete 200")
+
+	// 5. Role CRUD + dataScope + export
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/role/list", "", "")).status, 200, "role list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/role/deptTree/1", "", "")).status, 200, "role deptTree 200")
+	let rCreate = admin.Send(MakeJsonReq("POST", "/system/role", "{\"roleName\":\"Auditor\",\"roleKey\":\"auditor\",\"roleSort\":9,\"dataScope\":\"5\"}", ""))
+	t.Equal(rCreate.status, 200, "role create 200")
+	let newRoleId = match ParseJsonObj(t, rCreate.Text()).Get("data") {
+		.Some(.Obj(m)) => JFieldInt(m, "roleId")
+		_ => 0
+	}
+	t.Equal(admin.Send(MakeJsonReq("PUT", "/system/role/dataScope", "{\"roleId\":" + newRoleId.ToString() + ",\"dataScope\":\"2\",\"deptIds\":[102]}", "")).status, 200, "role dataScope 200")
+	t.Equal(admin.Send(MakeJsonReq("POST", "/system/role/export", "", "")).status, 200, "role xlsx export 200")
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/system/role/" + newRoleId.ToString(), "", "")).status, 200, "role delete 200")
+
+	// 6. Dict type & data CRUD
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/dict/type/list", "", "")).status, 200, "dict type list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/dict/data/type/sys_user_sex", "", "")).status, 200, "dict data by type 200")
+	let dtCreate = admin.Send(MakeJsonReq("POST", "/system/dict/type", "{\"dictName\":\"Priority\",\"dictType\":\"sys_priority\"}", ""))
+	t.Equal(dtCreate.status, 200, "dict type create 200")
+	let ddCreate = admin.Send(MakeJsonReq("POST", "/system/dict/data", "{\"dictLabel\":\"High\",\"dictValue\":\"1\",\"dictType\":\"sys_priority\"}", ""))
+	t.Equal(ddCreate.status, 200, "dict data create 200")
+	t.Equal(admin.Send(MakeJsonReq("DELETE", "/system/dict/type/refreshCache", "", "")).status, 200, "dict refreshCache 200")
+
+	// 7. Config CRUD + configKey
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/config/list", "", "")).status, 200, "config list 200")
+	let cfgVal = admin.Send(MakeJsonReq("GET", "/system/config/configKey/sys.index.skinName", "", ""))
+	t.Equal(cfgVal.status, 200, "configKey 200")
+	t.Equal(JFieldStr(ParseJsonObj(t, cfgVal.Text()), "msg"), "lin-cyan", "configKey value")
+	let cCreate = admin.Send(MakeJsonReq("POST", "/system/config", "{\"configName\":\"MaxRetry\",\"configKey\":\"sys.retry\",\"configValue\":\"3\"}", ""))
+	t.Equal(cCreate.status, 200, "config create 200")
+
+	// 8. Notice CRUD
+	t.Equal(admin.Send(MakeJsonReq("GET", "/system/notice/list", "", "")).status, 200, "notice list 200")
+	let nCreate = admin.Send(MakeJsonReq("POST", "/system/notice", "{\"noticeTitle\":\"Maintenance\",\"noticeType\":\"1\",\"noticeContent\":\"Zero downtime\"}", ""))
+	t.Equal(nCreate.status, 200, "notice create 200")
+
+	// 9-14. Monitor modules (OperLog, LoginInfor, Online, Job, Server, Cache) + OpenAPI/Docs
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/operlog/list", "", "")).status, 200, "operlog list 200")
+	t.Equal(admin.Send(MakeJsonReq("POST", "/monitor/operlog/export", "", "")).status, 200, "operlog xlsx export 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/logininfor/list", "", "")).status, 200, "logininfor list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/online/list", "", "")).status, 200, "online list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/job/list", "", "")).status, 200, "job list 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/job/targets", "", "")).status, 200, "job targets 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/server", "", "")).status, 200, "monitor server 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/cache", "", "")).status, 200, "monitor cache 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/monitor/cache/getNames", "", "")).status, 200, "cache getNames 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/openapi.json", "", "")).status, 200, "openapi.json 200")
+	t.Equal(admin.Send(MakeJsonReq("GET", "/docs", "", "")).status, 200, "swagger docs 200")
+}
+
+@Test
+fun TestKvStoreSnapshotAndMysqlBuilderParameterized(t: ^testing.Test) {
+	// 1. KvStore snapshot round-trip persistence
+	let tmpDir = t.TempDir()
+	let store = db.MemoryStore.NewSeeded(64u32, 1u32, 4)
+	let kvs = match db.KvStore.Open(tmpDir + "/ruoyi.kv", store) {
+		.Ok(k) => k
+		.Err(e) => {
+			t.Assert(false, "KvStore.Open failed: " + e.ToString())
+			return
+		}
+	}
+	defer {
+		kvs.Close()
+	}
+	match kvs.SaveSnapshot() {
+		.Ok(_) => {}
+		.Err(e) => t.Assert(false, "SaveSnapshot failed: " + e.ToString())
+	}
+	let loaded = match kvs.LoadSnapshot() {
+		.Ok(.Some(s)) => s
+		.Ok(.None) => {
+			t.Assert(false, "LoadSnapshot returned None")
+			return
+		}
+		.Err(e) => {
+			t.Assert(false, "LoadSnapshot failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(loaded.Contains("\"users\""), "snapshot contains users count")
+
+	// 2. MysqlStore parameterized sql_builder (5-level DataScope + ValidateOrderBy)
+	let scopeCustom = db.DataScopeContext{
+		userId: 6
+		deptId: 101
+		isAdmin: false
+		dataScope: db.DATA_SCOPE_CUSTOM
+		customDeptIds: [102, 105]
+		deptAndChildIds: [101, 103, 104]
+	}
+	let pq = db.PageQuery{
+		pageNum: 1
+		pageSize: 20
+		orderByColumn: "user_id"
+		isAsc: "desc"
+	}
+	let built = match db.BuildUserListSql("admin", "0", scopeCustom, pq) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Assert(false, "BuildUserListSql failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(built.sql.Contains("`sys_user`"), "mysql backtick-quoted table")
+	t.Assert(built.sql.Contains("IN (?, ?)"), "custom DataScope must use parameterized IN placeholders")
+	t.Assert(!built.sql.Contains("admin"), "user filter value must NEVER be concatenated into SQL")
+	t.Assert(built.ParamCount() >= 5, "all filters and scope IDs bound as params")
+
+	// Reject SQLi orderByColumn in BuildUserListSql
+	let badPq = db.PageQuery{
+		pageNum: 1
+		pageSize: 10
+		orderByColumn: "user_id; DROP TABLE sys_user"
+		isAsc: "asc"
+	}
+	match db.BuildUserListSql("", "", scopeCustom, badPq) {
+		.Ok(_) => t.Assert(false, "SQLi orderByColumn must be rejected")
+		.Err(e) => t.Equal(e.kind, sprout.SproutErrorKind.ValidationFailed, "SQLi orderBy -> ValidationFailed")
+	}
+}

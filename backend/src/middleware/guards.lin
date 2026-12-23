@@ -1,0 +1,168 @@
+//! RuoYi cross-cutting middleware helpers: DemoMode guard, RepeatSubmit idempotency,
+//! redacted OperLog recording (CSPRNG-UUIDv7), and live runtime metrics.
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.security
+import sprout
+import std.json
+import std.time
+
+const REPEAT_PREFIX: String = "repeat_submit:"
+
+struct MetricsState {
+	startUnixMs: I64
+	totalRequests: I64
+}
+
+/// Thread-safe lightweight runtime metrics collector for `GET /monitor/server`.
+pub struct RuntimeMetrics {
+	state: ^MetricsState
+	lock: Channel[Bool]
+}
+
+/// Point-in-time runtime metrics snapshot.
+pub struct MetricsSnapshot {
+	pub startUnixMs: I64
+	pub uptimeSec: I64
+	pub totalRequests: I64
+	pub qps: F64
+}
+
+def RuntimeMetrics {
+	pub fun New() -> RuntimeMetrics {
+		let lock = Channel[Bool].New(1)
+		_ = lock.TrySend(true)
+		RuntimeMetrics{
+			state: box MetricsState{ startUnixMs: time.SystemTime.Now().UnixMillis(); totalRequests: 0 }
+			lock: lock
+		}
+	}
+
+	pub fun RecordRequest(self) {
+		_ = <-self.lock
+		(*self.state).totalRequests += 1
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun Snapshot(self) -> MetricsSnapshot {
+		_ = <-self.lock
+		let startMs = (*self.state).startUnixMs
+		let total = (*self.state).totalRequests
+		_ = self.lock.TrySend(true)
+		let nowMs = time.SystemTime.Now().UnixMillis()
+		let diffMs = if nowMs > startMs { nowMs - startMs } else { 1 }
+		let uptimeSec = diffMs / 1000
+		let qps = total as F64 * 1000.0 / diffMs as F64
+		MetricsSnapshot{
+			startUnixMs: startMs
+			uptimeSec: uptimeSec
+			totalRequests: total
+			qps: qps
+		}
+	}
+}
+
+/// Blocks mutating requests when `demoMode == true` with `403 Forbidden`.
+pub fun CheckDemoMode(demoMode: Bool) -> Unit ! sprout.AppError {
+	if demoMode {
+		return .Err(sprout.AppError.Forbidden("演示模式，不允许操作"))
+	}
+	.Ok(.())
+}
+
+/// Enforces `RepeatSubmit` idempotency guard for identical mutating requests within `windowMs`.
+///
+/// Key is scoped by caller subject + HTTP method + path + request body digest/header token.
+pub fun CheckRepeatSubmit(cs: security.CacheService, ctx: ^web.Context, principal: ?sprout.Principal, bodyText: String, windowMs: I64) -> Unit ! sprout.AppError {
+	if windowMs <= 0 { return .Ok(.()) }
+	let subject = match principal {
+		.Some(p) => p.subject
+		.None => "anon"
+	}
+	let idemKey = match ctx.Header("X-Repeat-Submit-Key") {
+		.Some(v) => v
+		.None => bodyText
+	}
+	let key = REPEAT_PREFIX + subject + ":" + ctx.Method() + ":" + ctx.Path() + ":" + idemKey
+	if let .Some(_) = cs.Get(key) {
+		return .Err(sprout.AppError.Conflict("不允许重复提交，请稍候再试"))
+	}
+	try cs.Set(key, "1", windowMs)
+	.Ok(.())
+}
+
+/// Redacts sensitive fields from a flat JSON object map using `sprout.RedactSensitiveMap`.
+pub fun RedactJsonParams(rawJson: String) -> String {
+	if rawJson.Len() == 0 { return "{}" }
+	let parsed = match json.Parse(rawJson) {
+		.Ok(v) => v
+		.Err(_) => return "[NON-JSON]"
+	}
+	match parsed {
+		.Obj(obj) => {
+			let flat: Map[String, String] = [:]
+			for k, v in obj {
+				let s = match v {
+					.Str(sv) => sv
+					.Int(iv) => iv.ToString()
+					.Bool(bv) => if bv { "true" } else { "false" }
+					.Null => "null"
+					_ => v.ToString()
+				}
+				flat.Set(k, s)
+			}
+			let redacted = sprout.RedactSensitiveMap(flat)
+			let outObj: Map[String, json.JsonValue] = [:]
+			for rk, rv in redacted {
+				outObj.Set(rk, json.JsonValue.Str(rv))
+			}
+			json.JsonValue.Obj(outObj).ToString()
+		}
+		_ => rawJson
+	}
+}
+
+/// Returns a deterministic UTC-like millisecond timestamp string for audit records.
+pub fun FormatTimestampNow() -> String {
+	let ms = time.SystemTime.Now().UnixMillis()
+	let sec = ms / 1000
+	"unix:" + sec.ToString()
+}
+
+/// Records an audited `SysOperLog` entry with CSPRNG-UUIDv7 `traceId` and redacted parameters.
+pub fun RecordOperLog(store: db.MemoryStore, idGen: sprout.UuidV7Generator, ctx: ^web.Context, principal: ?sprout.Principal, title: String, businessType: I64, methodName: String, rawParams: String, status: I64, errorMsg: String) {
+	let traceId = match idGen.Next() {
+		.Ok(id) => id
+		.Err(_) => ""
+	}
+	let operName = match principal {
+		.Some(p) => p.subject
+		.None => "anonymous"
+	}
+	let ip = match ctx.Header("X-Forwarded-For") {
+		.Some(v) => v
+		.None => "127.0.0.1"
+	}
+	let rec = db.SysOperLog{
+		operId: 0
+		traceId: traceId
+		title: title
+		businessType: businessType
+		method: methodName
+		requestMethod: ctx.Method()
+		operatorType: 1
+		operName: operName
+		deptName: ""
+		operUrl: ctx.Path()
+		operIp: ip
+		operLocation: "Local"
+		operParam: RedactJsonParams(rawParams)
+		jsonResult: if status == 0 { "{\"code\":200}" } else { "{\"code\":500}" }
+		status: status
+		errorMsg: errorMsg
+		operTime: FormatTimestampNow()
+		costTime: 1
+	}
+	_ = store.AddOperLog(rec)
+}

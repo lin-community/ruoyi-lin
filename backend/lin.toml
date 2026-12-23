@@ -1,0 +1,26 @@
+[package]
+name = "ruoyi_backend"
+version = "0.1.0"
+lin = ">=0.20.0"
+entry = "src"
+description = "Pure-Lin enterprise RBAC backend compatible with RuoYi-Vue v3.9.2, built on sprout and grove."
+description_zh = "基于 sprout 与 grove 构建的纯 Lin 企业级 RBAC 后端，100% 兼容 RuoYi-Vue v3.9.2 REST 契约。"
+license = "Apache-2.0"
+
+[dependencies]
+"lin-community/sprout" = ">=0.1.0"
+"lin-community/grove" = ">=0.3.2"
+"lin-community/xlsx" = ">=0.1.0"
+"lin-community/kv" = ">=0.1.0"
+"lin-community/mysql" = ">=0.1.6"
+sql_builder = { pkg = "lin-community/sql-builder", version = ">=0.1.0" }
+"lin-community/redis" = ">=0.2.2"
+"lin-community/jwt" = ">=0.2.0"
+"lin-community/argon2" = ">=0.1.1"
+auth_extra = { pkg = "lin-community/auth-extra", version = ">=0.1.0" }
+"lin-community/cron" = ">=0.1.0"
+"lin-community/cache" = ">=0.1.0"
+"lin-community/resilience" = ">=0.1.0"
+json_schema = { pkg = "lin-community/json-schema", version = ">=0.1.0" }
+"lin-community/openapi" = ">=0.1.0"
+"lin-community/ulid" = ">=0.1.8"

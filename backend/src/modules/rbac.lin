@@ -1,0 +1,442 @@
+//! System RBAC modules: Menu (`/system/menu/*`) and Role (`/system/role/*` + DataScope).
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.middleware
+import sprout
+import std.json
+import xlsx
+
+const MENU_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"menuName\"],\"additionalProperties\":false,\"properties\":{\"menuId\":{\"type\":\"integer\"},\"parentId\":{\"type\":\"integer\"},\"menuName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":50},\"orderNum\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\",\"maxLength\":200},\"component\":{\"type\":\"string\",\"maxLength\":255},\"query\":{\"type\":\"string\",\"maxLength\":255},\"routeName\":{\"type\":\"string\",\"maxLength\":50},\"isFrame\":{\"type\":\"string\",\"maxLength\":4},\"isCache\":{\"type\":\"string\",\"maxLength\":4},\"menuType\":{\"type\":\"string\",\"maxLength\":2},\"visible\":{\"type\":\"string\",\"maxLength\":2},\"status\":{\"type\":\"string\",\"maxLength\":2},\"perms\":{\"type\":\"string\",\"maxLength\":100},\"icon\":{\"type\":\"string\",\"maxLength\":100},\"remark\":{\"type\":\"string\",\"maxLength\":500}}}"
+
+const ROLE_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"roleName\",\"roleKey\"],\"additionalProperties\":false,\"properties\":{\"roleId\":{\"type\":\"integer\"},\"roleName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":30},\"roleKey\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100},\"roleSort\":{\"type\":\"integer\"},\"dataScope\":{\"type\":\"string\",\"maxLength\":2},\"menuCheckStrictly\":{\"type\":\"boolean\"},\"deptCheckStrictly\":{\"type\":\"boolean\"},\"status\":{\"type\":\"string\",\"maxLength\":2},\"remark\":{\"type\":\"string\",\"maxLength\":500},\"menuIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"deptIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}}"
+
+const ROLE_SCOPE_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"roleId\",\"dataScope\"],\"additionalProperties\":false,\"properties\":{\"roleId\":{\"type\":\"integer\"},\"dataScope\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2},\"deptIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}}"
+
+const ROLE_STATUS_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"roleId\",\"status\"],\"additionalProperties\":false,\"properties\":{\"roleId\":{\"type\":\"integer\"},\"status\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2}}}"
+
+/// Builds `/system/menu/*` routes.
+pub fun BuildMenuModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("SystemMenu", "/system/menu")
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/list"
+		summary: "List menus"
+		tag: "Menu"
+		auth: .RequirePerms(["system:menu:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let menus = (*st).store.ListMenus(ctx.QueryOr("menuName", ""), ctx.QueryOr("status", ""))
+		let arr = List[json.JsonValue].WithCapacity(menus.Len())
+		var i: I64 = 0
+		for i < menus.Len() {
+			arr.Push(db.MenuToJson(menus[i]))
+			i += 1
+		}
+		OkData(ctx, db.JArr(arr))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/treeselect"
+		summary: "Get menu dropdown tree"
+		tag: "Menu"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let menus = (*st).store.ListMenus("", "0")
+		OkData(ctx, db.JArr(db.BuildMenuTreeNodes(menus, 0, 0)))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/roleMenuTreeselect/:roleId"
+		summary: "Get role menu tree and checked keys"
+		tag: "Menu"
+		auth: .RequirePerms(["system:role:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let roleId = match ctx.ParamIntStrict("roleId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid roleId"))
+		}
+		let menus = (*st).store.ListMenus("", "0")
+		let checked = match (*st).store.FindRoleById(roleId) {
+			.Some(r) => r.menuIds
+			.None => List[I64].New()
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("menus", db.JArr(db.BuildMenuTreeNodes(menus, 0, 0)))
+		out.Set("checkedKeys", db.JIntList(checked))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/:menuId"
+		summary: "Get menu by ID"
+		tag: "Menu"
+		auth: .RequirePerms(["system:menu:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let id = match ctx.ParamIntStrict("menuId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid menuId"))
+		}
+		match (*st).store.FindMenuById(id) {
+			.Some(mn) => {
+				OkData(ctx, db.MenuToJson(mn))
+				.Ok(.())
+			}
+			.None => .Err(sprout.AppError.NotFound("menu not found"))
+		}
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/"
+		summary: "Create menu"
+		tag: "Menu"
+		auth: .RequirePerms(["system:menu:add"])
+		bodySchemaJson: MENU_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let created = (*st).store.CreateMenu(db.SysMenu{
+			menuId: 0
+			menuName: ObjStr(bm, "menuName", "")
+			parentId: ObjInt(bm, "parentId", 0)
+			orderNum: ObjInt(bm, "orderNum", 0)
+			path: ObjStr(bm, "path", "")
+			component: ObjStr(bm, "component", "")
+			query: ObjStr(bm, "query", "")
+			routeName: ObjStr(bm, "routeName", "")
+			isFrame: ObjStr(bm, "isFrame", "1")
+			isCache: ObjStr(bm, "isCache", "0")
+			menuType: ObjStr(bm, "menuType", "C")
+			visible: ObjStr(bm, "visible", "0")
+			status: ObjStr(bm, "status", "0")
+			perms: ObjStr(bm, "perms", "")
+			icon: ObjStr(bm, "icon", "#")
+			createTime: middleware.FormatTimestampNow()
+			remark: ObjStr(bm, "remark", "")
+		})
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "菜单管理", 1, "menu.Create", pair.0, 0, "")
+		OkData(ctx, db.MenuToJson(created))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/"
+		summary: "Update menu"
+		tag: "Menu"
+		auth: .RequirePerms(["system:menu:edit"])
+		bodySchemaJson: MENU_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let ok = (*st).store.UpdateMenu(db.SysMenu{
+			menuId: ObjInt(bm, "menuId", 0)
+			menuName: ObjStr(bm, "menuName", "")
+			parentId: ObjInt(bm, "parentId", 0)
+			orderNum: ObjInt(bm, "orderNum", 0)
+			path: ObjStr(bm, "path", "")
+			component: ObjStr(bm, "component", "")
+			query: ObjStr(bm, "query", "")
+			routeName: ObjStr(bm, "routeName", "")
+			isFrame: ObjStr(bm, "isFrame", "1")
+			isCache: ObjStr(bm, "isCache", "0")
+			menuType: ObjStr(bm, "menuType", "C")
+			visible: ObjStr(bm, "visible", "0")
+			status: ObjStr(bm, "status", "0")
+			perms: ObjStr(bm, "perms", "")
+			icon: ObjStr(bm, "icon", "#")
+			remark: ObjStr(bm, "remark", "")
+		})
+		if !ok { return .Err(sprout.AppError.NotFound("menu not found")) }
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "菜单管理", 2, "menu.Update", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/:menuId"
+		summary: "Delete menu"
+		tag: "Menu"
+		auth: .RequirePerms(["system:menu:remove"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let id = match ctx.ParamIntStrict("menuId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid menuId"))
+		}
+		try (*st).store.DeleteMenu(id)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "菜单管理", 3, "menu.Delete", "{}", 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m
+}
+
+/// Builds `/system/role/*` routes including 5-level `dataScope` updates and XLSX export.
+pub fun BuildRoleModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("SystemRole", "/system/role")
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/list"
+		summary: "List roles paginated"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let pq = ParsePageQuery(ctx)
+		try ValidateOptionalOrderBy(pq, db.ROLE_ORDER_COLS)
+		let page = (*st).store.ListRoles(ctx.QueryOr("roleName", ""), ctx.QueryOr("roleKey", ""), ctx.QueryOr("status", ""), pq)
+		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
+		var i: I64 = 0
+		for i < page.rows.Len() {
+			arr.Push(db.RoleToJson(page.rows[i]))
+			i += 1
+		}
+		OkTable(ctx, arr, page.total)
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/optionselect"
+		summary: "List all active roles"
+		tag: "Role"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let roles = (*st).store.AllRoles()
+		let arr = List[json.JsonValue].WithCapacity(roles.Len())
+		var i: I64 = 0
+		for i < roles.Len() {
+			arr.Push(db.RoleToJson(roles[i]))
+			i += 1
+		}
+		OkData(ctx, db.JArr(arr))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/deptTree/:roleId"
+		summary: "Get role department tree for custom dataScope"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:query"])
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let roleId = match ctx.ParamIntStrict("roleId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid roleId"))
+		}
+		let scope = ResolveCallerScope(st, principal)
+		let depts = (*st).store.ListDepts("", "", scope)
+		let checked = match (*st).store.FindRoleById(roleId) {
+			.Some(r) => r.deptIds
+			.None => List[I64].New()
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("depts", db.JArr(db.BuildDeptTreeNodes(depts, 0, 0)))
+		out.Set("checkedKeys", db.JIntList(checked))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/dataScope"
+		summary: "Update role 5-level data scope"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:edit"])
+		bodySchemaJson: ROLE_SCOPE_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let ok = (*st).store.UpdateRoleDataScope(ObjInt(bm, "roleId", 0), ObjStr(bm, "dataScope", "5"), ObjIntList(bm, "deptIds"))
+		if !ok { return .Err(sprout.AppError.NotFound("role not found")) }
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 4, "role.DataScope", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/changeStatus"
+		summary: "Change role status"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:edit"])
+		bodySchemaJson: ROLE_STATUS_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		try (*st).store.UpdateRoleStatus(ObjInt(bm, "roleId", 0), ObjStr(bm, "status", "0"))
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 2, "role.ChangeStatus", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/export"
+		summary: "Export roles to XLSX"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:export"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let roles = (*st).store.AllRoles()
+		var wb = xlsx.Workbook.New()
+		let sheetIdx = match wb.AddSheet("Roles") {
+			.Ok(idx) => idx
+			.Err(e) => return .Err(sprout.AppError.Internal(e.ToString()))
+		}
+		_ = wb.SetCell(sheetIdx, 1, 1, .Str("Role ID"))
+		_ = wb.SetCell(sheetIdx, 1, 2, .Str("Role Name"))
+		_ = wb.SetCell(sheetIdx, 1, 3, .Str("Role Key"))
+		_ = wb.SetCell(sheetIdx, 1, 4, .Str("Data Scope"))
+		var i: I64 = 0
+		for i < roles.Len() {
+			let r = roles[i]
+			_ = wb.SetCell(sheetIdx, i + 2, 1, .Num(r.roleId as F64))
+			_ = wb.SetCell(sheetIdx, i + 2, 2, .Str(r.roleName))
+			_ = wb.SetCell(sheetIdx, i + 2, 3, .Str(r.roleKey))
+			_ = wb.SetCell(sheetIdx, i + 2, 4, .Str(r.dataScope))
+			i += 1
+		}
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 5, "role.Export", "{}", 0, "")
+		try WriteXlsxResponse(ctx, wb, "roles.xlsx")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/:roleId"
+		summary: "Get role by ID"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let id = match ctx.ParamIntStrict("roleId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid roleId"))
+		}
+		match (*st).store.FindRoleById(id) {
+			.Some(r) => {
+				OkData(ctx, db.RoleToJson(r))
+				.Ok(.())
+			}
+			.None => .Err(sprout.AppError.NotFound("role not found"))
+		}
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/"
+		summary: "Create role"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:add"])
+		bodySchemaJson: ROLE_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let created = (*st).store.CreateRole(db.SysRole{
+			roleId: 0
+			roleName: ObjStr(bm, "roleName", "")
+			roleKey: ObjStr(bm, "roleKey", "")
+			roleSort: ObjInt(bm, "roleSort", 0)
+			dataScope: ObjStr(bm, "dataScope", "1")
+			menuCheckStrictly: ObjBool(bm, "menuCheckStrictly", true)
+			deptCheckStrictly: ObjBool(bm, "deptCheckStrictly", true)
+			status: ObjStr(bm, "status", "0")
+			createTime: middleware.FormatTimestampNow()
+			remark: ObjStr(bm, "remark", "")
+			menuIds: ObjIntList(bm, "menuIds")
+			deptIds: ObjIntList(bm, "deptIds")
+		})
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 1, "role.Create", pair.0, 0, "")
+		OkData(ctx, db.RoleToJson(created))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/"
+		summary: "Update role"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:edit"])
+		bodySchemaJson: ROLE_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let ok = (*st).store.UpdateRole(db.SysRole{
+			roleId: ObjInt(bm, "roleId", 0)
+			roleName: ObjStr(bm, "roleName", "")
+			roleKey: ObjStr(bm, "roleKey", "")
+			roleSort: ObjInt(bm, "roleSort", 0)
+			dataScope: ObjStr(bm, "dataScope", "1")
+			status: ObjStr(bm, "status", "0")
+			remark: ObjStr(bm, "remark", "")
+			menuIds: ObjIntList(bm, "menuIds")
+			deptIds: ObjIntList(bm, "deptIds")
+		})
+		if !ok { return .Err(sprout.AppError.NotFound("role not found")) }
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 2, "role.Update", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/:roleIds"
+		summary: "Delete roles by IDs"
+		tag: "Role"
+		auth: .RequirePerms(["system:role:remove"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let ids = try ParseIdList(ctx.Param("roleIds"))
+		try (*st).store.DeleteRoles(ids)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "角色管理", 3, "role.Delete", "{}", 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m
+}

@@ -1,0 +1,186 @@
+//! JWT session management (`jti = SecureToken256()`), token revocation (`forceLogout`),
+//! login brute-force lockout (5 fails -> 10 min lock), and `sprout.Authenticator`.
+
+import grove.web
+import jwt
+import resilience
+import ruoyi_backend.db
+import sprout
+import std.strings
+import std.time
+
+const BLACKLIST_PREFIX: String = "jwt_blacklist:"
+const LOGIN_TOKEN_PREFIX: String = "login_tokens:"
+const FAIL_COUNT_PREFIX: String = "pwd_err_cnt:"
+const LOCK_PREFIX: String = "pwd_lock:"
+
+/// Issued JWT token pair with opaque 256-bit `jti`.
+pub struct IssuedToken {
+	pub token: String
+	pub jti: String
+}
+
+/// Authentication & session security service wired into `SproutApp.SetAuthenticator`.
+pub struct AuthService {
+	jwtSecret: String
+	jwtTtlSec: I64
+	maxLoginFailures: I64
+	lockDurationMs: I64
+	cacheSvc: CacheService
+	store: db.MemoryStore
+	loginLimiter: resilience.KeyedLimiter
+}
+
+def AuthService {
+	pub fun New(jwtSecret: String, jwtTtlSec: I64, maxLoginFailures: I64, lockDurationMs: I64, cacheSvc: CacheService, store: db.MemoryStore) -> AuthService ! sprout.AppError {
+		let lim = match resilience.KeyedLimiter.New(60, 60_000, 16384) {
+			.Ok(l) => l
+			.Err(e) => return .Err(sprout.AppError.InvalidConfig("login limiter init failed: " + e.ToString()))
+		}
+		.Ok(AuthService{
+			jwtSecret: jwtSecret
+			jwtTtlSec: if jwtTtlSec < 60 { 7200 } else { jwtTtlSec }
+			maxLoginFailures: if maxLoginFailures < 1 { 5 } else { maxLoginFailures }
+			lockDurationMs: if lockDurationMs < 1000 { 600_000 } else { lockDurationMs }
+			cacheSvc: cacheSvc
+			store: store
+			loginLimiter: lim
+		})
+	}
+
+	/// Checks whether `userName` is currently locked out from repeated failed logins.
+	pub fun IsAccountLocked(self, userName: String) -> Bool {
+		match self.cacheSvc.Get(LOCK_PREFIX + userName) {
+			.Some(_) => true
+			.None => false
+		}
+	}
+
+	/// Records a failed login attempt; locks the account when consecutive failures reach threshold.
+	pub fun RecordLoginFailure(self, userName: String) -> I64 {
+		let cntKey = FAIL_COUNT_PREFIX + userName
+		var cur: I64 = 0
+		if let .Some(raw) = self.cacheSvc.Get(cntKey) {
+			cur = match I64.Parse(raw.Trim()) {
+				.Some(n) => n
+				.None => 0
+			}
+		}
+		let next = cur + 1
+		_ = self.cacheSvc.Set(cntKey, next.ToString(), self.lockDurationMs)
+		if next >= self.maxLoginFailures {
+			_ = self.cacheSvc.Set(LOCK_PREFIX + userName, "locked", self.lockDurationMs)
+		}
+		next
+	}
+
+	/// Clears failed-attempt counters and lock status for `userName`.
+	pub fun ClearLoginFailures(self, userName: String) {
+		_ = self.cacheSvc.Delete(FAIL_COUNT_PREFIX + userName)
+		_ = self.cacheSvc.Delete(LOCK_PREFIX + userName)
+	}
+
+	/// Checks per-IP login rate limit using `resilience.KeyedLimiter`.
+	pub fun AllowLoginAttempt(self, ipKey: String) -> Bool {
+		let nowMs = resilience.MonotonicNowMs()
+		self.loginLimiter.AllowAt(ipKey, nowMs)
+	}
+
+	/// Issues a signed HS256 JWT carrying a 256-bit CSPRNG `jti` (`SecureToken256`).
+	pub fun IssueToken(self, u: db.SysUser) -> IssuedToken ! sprout.AppError {
+		let jti = try sprout.SecureToken256()
+		let nowSec = jwt.NowUnixSec()
+		var cb = jwt.ClaimsBuilder.New()
+		cb.SetSub(u.userName)
+		cb.SetJti(jti)
+		cb.SetIat(nowSec)
+		cb.SetExp(nowSec + self.jwtTtlSec)
+		cb.SetInt("uid", u.userId)
+		cb.SetInt("deptId", u.deptId)
+		let claims = cb.Build()
+		let token = jwt.Sign(.HS256, claims, self.jwtSecret)
+		_ = self.cacheSvc.Set(LOGIN_TOKEN_PREFIX + jti, u.userName, self.jwtTtlSec * 1000)
+		.Ok(IssuedToken{ token: token; jti: jti })
+	}
+
+	/// Permanently revokes a JWT `jti` until expiry and removes it from online sessions.
+	pub fun RevokeJti(self, jti: String) -> Unit ! sprout.AppError {
+		if jti.Len() == 0 { return .Ok(.()) }
+		try self.cacheSvc.Set(BLACKLIST_PREFIX + jti, "revoked", self.jwtTtlSec * 1000)
+		_ = self.cacheSvc.Delete(LOGIN_TOKEN_PREFIX + jti)
+		_ = self.store.RemoveOnlineUser(jti)
+		.Ok(.())
+	}
+
+	/// Returns `true` if `jti` has been revoked via logout or `/monitor/online/forceLogout`.
+	pub fun IsRevoked(self, jti: String) -> Bool {
+		if jti.Len() == 0 { return false }
+		match self.cacheSvc.Get(BLACKLIST_PREFIX + jti) {
+			.Some(_) => true
+			.None => false
+		}
+	}
+
+	/// Extracts and verifies the raw JWT token from `Authorization: Bearer <token>`, returning `(userId, jti)`.
+	pub fun VerifyRequestToken(self, ctx: ^web.Context) -> ?struct(I64, String) {
+		let hdr = match ctx.Header("Authorization") {
+			.Some(v) => v
+			.None => return .None
+		}
+		let raw = match jwt.ExtractBearer(hdr) {
+			.Ok(t) => t
+			.Err(_) => return .None
+		}
+		let decoded = match jwt.Verify(raw, self.jwtSecret, jwt.VerifyOptions.Hs256()) {
+			.Ok(d) => d
+			.Err(_) => return .None
+		}
+		let jti = decoded.claims.jti
+		if jti.Len() == 0 || self.IsRevoked(jti) { return .None }
+		let uid = decoded.claims.GetIntOr("uid", 0)
+		if uid <= 0 { return .None }
+		.Some(.(uid, jti))
+	}
+
+	/// `sprout.Authenticator` implementation resolving an authenticated `Principal` from JWT.
+	///
+	/// Super administrators (`*:*:*`) are expanded with `db.AllPermissions()` so `sprout`'s
+	/// exact-match `.RequirePerms` guard passes while `GET /getInfo` still reports `["*:*:*"]`.
+	pub fun Authenticate(self, ctx: ^web.Context) -> ?sprout.Principal {
+		let pair = match self.VerifyRequestToken(ctx) {
+			.Some(v) => v
+			.None => return .None
+		}
+		let uid = pair.0
+		let jti = pair.1
+		let u = match self.store.FindUserById(uid) {
+			.Some(user) => user
+			.None => return .None
+		}
+		if u.status != "0" { return .None }
+
+		let rp = self.store.GetUserRolesAndPerms(u.userId)
+		let roleKeys: List[String] = []
+		var isAdmin = u.userId == 1
+		var i: I64 = 0
+		for i < rp.0.Len() {
+			roleKeys.Push(rp.0[i].roleKey)
+			if rp.0[i].roleKey == "admin" || rp.0[i].roleId == 1 {
+				isAdmin = true
+			}
+			i += 1
+		}
+		let effectivePerms = if isAdmin { db.AllPermissions() } else { rp.1 }
+		let scope = self.store.ResolveDataScope(u.userId)
+		ctx.Set("ruoyi_jti", jti)
+		ctx.Set("ruoyi_uid", u.userId.ToString())
+		.Some(sprout.Principal{
+			subject: u.userName
+			tenantId: u.userId.ToString()
+			deptId: u.deptId.ToString()
+			roles: roleKeys
+			perms: effectivePerms
+			dataScope: scope.dataScope
+		})
+	}
+}

@@ -1,0 +1,261 @@
+//! Shared application state, RuoYi envelope writers, strict JSON helpers, and XLSX export utilities.
+
+import grove.log
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.jobs
+import ruoyi_backend.middleware
+import ruoyi_backend.security
+import sprout
+import std.json
+import std.strings
+import ulid
+import xlsx
+
+/// Shared runtime dependencies injected into all 14 RuoYi modules.
+pub struct AppState {
+	pub store: db.MemoryStore
+	pub kvStore: ?db.KvStore
+	pub cacheSvc: security.CacheService
+	pub authSvc: security.AuthService
+	pub pwPolicy: security.PasswordPolicy
+	pub jobReg: jobs.JobRegistry
+	pub metrics: middleware.RuntimeMetrics
+	pub idGen: sprout.UuidV7Generator
+	pub logger: log.Logger
+	pub demoMode: Bool
+	pub captchaEnabled: Bool
+	pub repeatSubmitWindowMs: I64
+	pub maxUploadBytes: I64
+	pub uploadDir: String
+	pub storeModeName: String
+	pub cacheModeName: String
+}
+
+/// Writes `{ "code": 200, "msg": msg }`.
+pub fun OkMsg(ctx: ^web.Context, msg: String) {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("code", db.JInt(200))
+	m.Set("msg", db.JStr(msg))
+	ctx.Json(200, db.JObj(m))
+}
+
+/// Writes `{ "code": 200, "msg": "操作成功", "data": data }`.
+pub fun OkData(ctx: ^web.Context, data: json.JsonValue) {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("code", db.JInt(200))
+	m.Set("msg", db.JStr("操作成功"))
+	m.Set("data", data)
+	ctx.Json(200, db.JObj(m))
+}
+
+/// Writes RuoYi paginated table envelope `{ "code": 200, "msg": "查询成功", "rows": rows, "total": total }`.
+pub fun OkTable(ctx: ^web.Context, rows: List[json.JsonValue], total: I64) {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("code", db.JInt(200))
+	m.Set("msg", db.JStr("查询成功"))
+	m.Set("rows", db.JArr(rows))
+	m.Set("total", db.JInt(total))
+	ctx.Json(200, db.JObj(m))
+}
+
+/// Writes an `xlsx.Workbook` as an HTTP binary download response with a ULID correlation header.
+pub fun WriteXlsxResponse(ctx: ^web.Context, wb: xlsx.Workbook, fileName: String) -> Unit ! sprout.AppError {
+	let bytes = match xlsx.Write(wb) {
+		.Ok(b) => b
+		.Err(e) => return .Err(sprout.AppError.Internal("xlsx export failed: " + e.ToString()))
+	}
+	_ = ctx.SetHeader("Content-Disposition", "attachment; filename=\"" + fileName + "\"")
+	_ = ctx.SetHeader("X-Export-Batch-Id", ulid.New().ToString())
+	ctx.Bytes(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes)
+	.Ok(.())
+}
+
+/// Parses standard RuoYi pagination query parameters (`pageNum`, `pageSize`, `orderByColumn`, `isAsc`).
+pub fun ParsePageQuery(ctx: ^web.Context) -> db.PageQuery {
+	let pageNum = match ctx.QueryIntOr("pageNum", 1) {
+		.Ok(v) => v
+		.Err(_) => 1
+	}
+	let pageSize = match ctx.QueryIntOr("pageSize", 10) {
+		.Ok(v) => v
+		.Err(_) => 10
+	}
+	db.PageQuery{
+		pageNum: pageNum
+		pageSize: pageSize
+		orderByColumn: ctx.QueryOr("orderByColumn", "")
+		isAsc: ctx.QueryOr("isAsc", "asc")
+	}
+}
+
+/// Strictly parses a comma-separated list of integer IDs (e.g., `"2,3,4"`).
+pub fun ParseIdList(raw: String) -> List[I64] ! sprout.AppError {
+	let trimmed = raw.Trim()
+	if trimmed.Len() == 0 {
+		return .Err(sprout.AppError.ValidationFailed("id list must not be empty"))
+	}
+	let parts = trimmed.Split(",")
+	let out = List[I64].WithCapacity(parts.Len())
+	var i: I64 = 0
+	for i < parts.Len() {
+		let p = parts[i].Trim()
+		if p.Len() == 0 {
+			return .Err(sprout.AppError.ValidationFailed("invalid empty id in list"))
+		}
+		let v = match I64.Parse(p) {
+			.Some(n) => n
+			.None => return .Err(sprout.AppError.ValidationFailed("invalid integer id: " + p))
+		}
+		out.Push(v)
+		i += 1
+	}
+	.Ok(out)
+}
+
+/// Parses the strict JSON request body object and returns both `(rawBody, map)`.
+pub fun ReadBodyObject(ctx: ^web.Context) -> struct(String, Map[String, json.JsonValue]) ! sprout.AppError {
+	let body = match ctx.BodyText() {
+		.Ok(s) => s
+		.Err(_) => return .Err(sprout.AppError.ValidationFailed("failed to read request body"))
+	}
+	let parsed = match json.ParseWith(body, json.ParseOptions{ allowDuplicateKeys: false; maxDepth: 64 }) {
+		.Ok(v) => v
+		.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid JSON request body"))
+	}
+	match parsed {
+		.Obj(m) => .Ok(.(body, m))
+		_ => .Err(sprout.AppError.ValidationFailed("request body must be a JSON object"))
+	}
+}
+
+pub fun ObjStr(m: Map[String, json.JsonValue], key: String, fallback: String) -> String {
+	match m.Get(key) {
+		.Some(v) => match v {
+			.Str(s) => s
+			.Int(n) => n.ToString()
+			_ => fallback
+		}
+		.None => fallback
+	}
+}
+
+pub fun ObjInt(m: Map[String, json.JsonValue], key: String, fallback: I64) -> I64 {
+	match m.Get(key) {
+		.Some(v) => match v {
+			.Int(n) => n
+			.Str(s) => match I64.Parse(s.Trim()) {
+				.Some(n) => n
+				.None => fallback
+			}
+			_ => fallback
+		}
+		.None => fallback
+	}
+}
+
+pub fun ObjBool(m: Map[String, json.JsonValue], key: String, fallback: Bool) -> Bool {
+	match m.Get(key) {
+		.Some(v) => match v {
+			.Bool(b) => b
+			_ => fallback
+		}
+		.None => fallback
+	}
+}
+
+pub fun ObjIntList(m: Map[String, json.JsonValue], key: String) -> List[I64] {
+	let out: List[I64] = []
+	match m.Get(key) {
+		.Some(v) => match v {
+			.Arr(items) => {
+				var i: I64 = 0
+				for i < items.Len() {
+					match items[i] {
+						.Int(n) => out.Push(n)
+						.Str(s) => {
+							if let .Some(n) = I64.Parse(s.Trim()) {
+								out.Push(n)
+							}
+						}
+						_ => {}
+					}
+					i += 1
+				}
+			}
+			_ => {}
+		}
+		.None => {}
+	}
+	out
+}
+
+/// Resolves the caller's userId and 5-level `DataScopeContext` from the authenticated `Principal`.
+pub fun ResolveCallerScope(st: ^AppState, principal: ?sprout.Principal) -> db.DataScopeContext {
+	match principal {
+		.Some(p) => {
+			// Check tenantId first (set by AuthService), otherwise lookup by subject (TestClient.AsPrincipal).
+			if p.tenantId.Len() > 0 {
+				if let .Some(uid) = I64.Parse(p.tenantId.Trim()) {
+					if uid > 0 { return (*st).store.ResolveDataScope(uid) }
+				}
+			}
+			if let .Some(u) = (*st).store.FindUserByName(p.subject) {
+				return (*st).store.ResolveDataScope(u.userId)
+			}
+			let isAdm = p.IsAdmin()
+			let deptId = match I64.Parse(p.deptId.Trim()) {
+				.Some(d) => d
+				.None => 0
+			}
+			db.DataScopeContext{
+				userId: 0
+				deptId: deptId
+				isAdmin: isAdm
+				dataScope: if isAdm {
+					db.DATA_SCOPE_ALL
+				} else if p.dataScope > 0 {
+					p.dataScope
+				} else {
+					db.DATA_SCOPE_SELF
+				}
+				customDeptIds: []
+				deptAndChildIds: if deptId > 0 { [deptId] } else { [] }
+			}
+		}
+		.None => db.DataScopeContext{
+			userId: 0
+			deptId: 0
+			isAdmin: false
+			dataScope: db.DATA_SCOPE_SELF
+			customDeptIds: []
+			deptAndChildIds: []
+		}
+	}
+}
+
+/// Resolves caller user ID from `Principal` (supporting both JWT auth and `TestClient.AsPrincipal`).
+pub fun ResolveCallerUserId(st: ^AppState, principal: ?sprout.Principal) -> I64 {
+	match principal {
+		.Some(p) => {
+			if p.tenantId.Len() > 0 {
+				if let .Some(uid) = I64.Parse(p.tenantId.Trim()) {
+					if uid > 0 { return uid }
+				}
+			}
+			if let .Some(u) = (*st).store.FindUserByName(p.subject) {
+				return u.userId
+			}
+			0
+		}
+		.None => 0
+	}
+}
+
+/// Validates a `orderByColumn` query parameter against `allowedCols` when non-empty.
+pub fun ValidateOptionalOrderBy(pq: db.PageQuery, allowedCols: Slice[String]) -> Unit ! sprout.AppError {
+	if pq.orderByColumn.Len() == 0 { return .Ok(.()) }
+	let dir = if pq.isAsc.ToAsciiLower() == "desc" { "DESC" } else { "ASC" }
+	_ = try sprout.ValidateOrderBy(pq.orderByColumn + " " + dir, allowedCols)
+	.Ok(.())
+}

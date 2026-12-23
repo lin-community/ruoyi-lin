@@ -1,0 +1,146 @@
+//! Production `MysqlStore` query builder & `lin-community/mysql` pool contract.
+//!
+//! 100% parameterized via `sql_builder` + `sprout.ValidateOrderBy` whitelist:
+//! ZERO SQL string concatenation for user filters, sort columns, or 5-level `DataScope`.
+
+import mysql
+import sprout
+import sql_builder
+
+/// Whitelisted sortable columns for `sys_user`.
+pub const USER_ORDER_COLS: Slice[String] = ["user_id", "dept_id", "user_name", "nick_name", "status", "create_time"]
+
+/// Whitelisted sortable columns for `sys_role`.
+pub const ROLE_ORDER_COLS: Slice[String] = ["role_id", "role_name", "role_key", "role_sort", "status", "create_time"]
+
+/// Converts `sql_builder.SqlParam` list into `mysql.MysqlValue` driver parameters.
+pub fun ToMysqlParams(params: List[sql_builder.SqlParam]) -> List[mysql.MysqlValue] {
+	let out = List[mysql.MysqlValue].WithCapacity(params.Len())
+	var i: I64 = 0
+	for i < params.Len() {
+		let v = match params[i] {
+			.Null => mysql.MysqlValue.Null
+			.Bool(b) => mysql.MysqlValue.Bool(b)
+			.Int(n) => mysql.MysqlValue.Int(n)
+			.Float(f) => mysql.MysqlValue.Float(f)
+			.Text(s) => mysql.MysqlValue.Text(s)
+			.Bytes(bs) => mysql.MysqlValue.Bytes(bs)
+		}
+		out.Push(v)
+		i += 1
+	}
+	out
+}
+
+/// Applies 5-level `DataScopeContext` to a `SelectBuilder` using strictly parameterized `Cond` clauses.
+pub fun ApplyDataScopeQuery(q: sql_builder.SelectBuilder, scope: DataScopeContext, deptCol: String, userCol: String) -> sql_builder.SelectBuilder {
+	if scope.isAdmin || scope.dataScope == DATA_SCOPE_ALL { return q }
+	if scope.dataScope == DATA_SCOPE_CUSTOM {
+		if scope.customDeptIds.Len() == 0 {
+			return q.Where(sql_builder.Cond.EqInt(userCol, -1))
+		}
+		return q.Where(sql_builder.Cond.InInts(deptCol, scope.customDeptIds))
+	}
+	if scope.dataScope == DATA_SCOPE_DEPT {
+		return q.Where(sql_builder.Cond.EqInt(deptCol, scope.deptId))
+	}
+	if scope.dataScope == DATA_SCOPE_DEPT_AND_CHILD {
+		if scope.deptAndChildIds.Len() == 0 {
+			return q.Where(sql_builder.Cond.EqInt(deptCol, scope.deptId))
+		}
+		return q.Where(sql_builder.Cond.InInts(deptCol, scope.deptAndChildIds))
+	}
+	q.Where(sql_builder.Cond.EqInt(userCol, scope.userId))
+}
+
+/// Builds a strictly parameterized MySQL `SELECT` for `sys_user` with `ValidateOrderBy` and 5-level `DataScope`.
+pub fun BuildUserListSql(userName: String, status: String, scope: DataScopeContext, pq: PageQuery) -> sql_builder.BuiltSql ! sprout.AppError {
+	var q = sql_builder.SelectBuilder.New().From("sys_user").Columns(["user_id", "dept_id", "user_name", "nick_name", "email", "phonenumber", "sex", "status", "create_time"]).WhereEqText("del_flag", "0")
+
+	if userName.Len() > 0 {
+		q = q.WhereEqText("user_name", userName)
+	}
+	if status.Len() > 0 {
+		q = q.WhereEqText("status", status)
+	}
+	q = ApplyDataScopeQuery(q, scope, "dept_id", "user_id")
+
+	if pq.orderByColumn.Len() > 0 {
+		let dir = if pq.isAsc.ToAsciiLower() == "desc" { "DESC" } else { "ASC" }
+		let validated = try sprout.ValidateOrderBy(pq.orderByColumn + " " + dir, USER_ORDER_COLS)
+		if validated.EndsWith(" DESC") {
+			let col = validated.Slice(0, validated.Len() - 5)
+			q = q.OrderByDesc(col)
+		} else if validated.EndsWith(" ASC") {
+			let col = validated.Slice(0, validated.Len() - 4)
+			q = q.OrderByAsc(col)
+		} else {
+			q = q.OrderByAsc(validated)
+		}
+	} else {
+		q = q.OrderByAsc("user_id")
+	}
+
+	let pageNum = if pq.pageNum < 1 { 1 } else { pq.pageNum }
+	let pageSize = if pq.pageSize < 1 {
+		10
+	} else if pq.pageSize > 200 {
+		200
+	} else {
+		pq.pageSize
+	}
+	q = q.Limit(pageSize).Offset((pageNum - 1) * pageSize)
+
+	match q.Build(.Mysql) {
+		.Ok(built) => .Ok(built)
+		.Err(e) => .Err(sprout.AppError.ValidationFailed("sql builder error: " + e.ToString()))
+	}
+}
+
+/// Builds a parameterized MySQL `UPDATE` for upgrading a user's password hash (`BCrypt -> Argon2id`).
+pub fun BuildUpdatePasswordSql(userId: I64, argon2Hash: String) -> sql_builder.BuiltSql ! sprout.AppError {
+	let q = sql_builder.UpdateBuilder.New().Table("sys_user").Set("password", sql_builder.SqlParam.OfText(argon2Hash)).WhereEqInt("user_id", userId)
+	match q.Build(.Mysql) {
+		.Ok(built) => .Ok(built)
+		.Err(e) => .Err(sprout.AppError.Internal("sql builder error: " + e.ToString()))
+	}
+}
+
+/// Production MySQL pool wrapper using pure-Lin `mysql.MysqlPool` and parameterized `sql_builder`.
+pub struct MysqlStore {
+	pool: ^mysql.MysqlPool
+}
+
+def MysqlStore {
+	/// Initializes a `MysqlPool` from a MySQL DSN string (connections are dialed lazily on query).
+	pub fun FromDsn(dsn: String, maxOpen: I64, maxIdle: I64) -> MysqlStore ! sprout.AppError {
+		let p = match mysql.MysqlPool.FromDsnWithLimits(dsn, maxOpen, maxIdle) {
+			.Ok(pool) => pool
+			.Err(e) => return .Err(sprout.AppError.InvalidConfig("invalid mysql DSN: " + e.ToString()))
+		}
+		.Ok(MysqlStore{ pool: box p })
+	}
+
+	/// Executes a pre-built parameterized `BuiltSql` SELECT against the MySQL pool.
+	pub fun QueryBuilt(self, built: sql_builder.BuiltSql) -> mysql.QueryResult ! sprout.AppError {
+		let params = ToMysqlParams(built.params)
+		match (*self.pool).QueryParams(built.sql, params) {
+			.Ok(res) => .Ok(res)
+			.Err(e) => .Err(sprout.AppError.Internal("mysql query failed: " + e.ToString()))
+		}
+	}
+
+	/// Executes a pre-built parameterized `BuiltSql` INSERT/UPDATE/DELETE against the MySQL pool.
+	pub fun ExecBuilt(self, built: sql_builder.BuiltSql) -> mysql.ExecResult ! sprout.AppError {
+		let params = ToMysqlParams(built.params)
+		match (*self.pool).ExecParams(built.sql, params) {
+			.Ok(res) => .Ok(res)
+			.Err(e) => .Err(sprout.AppError.Internal("mysql exec failed: " + e.ToString()))
+		}
+	}
+
+	/// Closes all pooled MySQL connections cleanly.
+	pub fun Close(self) {
+		(*self.pool).Close()
+	}
+}

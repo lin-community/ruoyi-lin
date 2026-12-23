@@ -1,0 +1,143 @@
+//! Common file upload and download module (`/common/upload`, `/common/download`).
+//!
+//! Enforces `sprout.DetectUploadMagic` (magic-byte sniffing rejecting spoofed extensions),
+//! `sprout.SafeUploadFilename` (CSPRNG-UUIDv7 renaming), bounded size limits, and
+//! `grove.web` `SendFile` with `fs.Lstat` symlink protection.
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.middleware
+import sprout
+import std.fs
+import std.json
+import std.strings
+
+fun ExtForUploadKind(kind: sprout.UploadKind) -> ?String {
+	match kind {
+		.Png => .Some("png")
+		.Jpeg => .Some("jpg")
+		.Webp => .Some("webp")
+		.Pdf => .Some("pdf")
+		.Xlsx => .Some("xlsx")
+		.Zip => .Some("zip")
+		.Unknown => .None
+	}
+}
+
+fun IsSafeFlatFilename(name: String) -> Bool {
+	let n = name.Len()
+	if n == 0 || n > 128 { return false }
+	if name.Contains("..") { return false }
+	var i: I64 = 0
+	for i < n {
+		let b = name.ByteAt(i)
+		if b == b'/' || b == b'\\' || b <= 0x20u8 || b == 0x7Fu8 { return false }
+		i += 1
+	}
+	true
+}
+
+/// Builds `/common/upload` and `/common/download` routes.
+pub fun BuildCommonModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("Common", "/common")
+
+	// POST /common/upload
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/upload"
+		summary: "Upload a file with magic-byte verification and UUIDv7 renaming"
+		tag: "Common"
+		auth: .Authenticated
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let mpOpts = web.MultipartOptions{
+			maxTotalBytes: (*st).maxUploadBytes + 65536
+			maxFileBytes: (*st).maxUploadBytes
+			maxParts: 16
+			maxFieldBytes: 65536
+		}
+		let form = match ctx.ParseMultipartWith(mpOpts) {
+			.Ok(f) => f
+			.Err(e) => return .Err(sprout.AppError.ValidationFailed("multipart upload rejected: " + e.ToString()))
+		}
+		var foundFile: ?web.FormFile = .None
+		if let .Some(list) = form.files.Get("file") {
+			if list.Len() > 0 {
+				foundFile = .Some(list[0])
+			}
+		} else {
+			for _, list in form.files {
+				if list.Len() > 0 {
+					foundFile = .Some(list[0])
+					break
+				}
+			}
+		}
+		let f = match foundFile {
+			.Some(v) => v
+			.None => return .Err(sprout.AppError.ValidationFailed("missing upload file part"))
+		}
+		if f.data.Len() == 0 || f.data.Len() > (*st).maxUploadBytes {
+			return .Err(sprout.AppError.ValidationFailed("upload file size out of bounds"))
+		}
+
+		// Magic-byte sniffing: NEVER trust client-supplied filename/extension!
+		let kind = sprout.DetectUploadMagic(f.data.AsSlice())
+		let ext = match ExtForUploadKind(kind) {
+			.Some(e) => e
+			.None => return .Err(sprout.AppError.ValidationFailed("disallowed or spoofed file content (magic bytes rejected)"))
+		}
+		let safeName = try sprout.SafeUploadFilename((*st).idGen, ext)
+
+		match fs.EnsureDir((*st).uploadDir) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(sprout.AppError.Internal("failed to prepare upload dir: " + e.ToString()))
+		}
+		let dstPath = (*st).uploadDir + "/" + safeName
+		match fs.WriteBytes(dstPath, f.data.AsSlice()) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(sprout.AppError.Internal("failed to save uploaded file: " + e.ToString()))
+		}
+
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "文件上传", 0, "common.Upload", "{\"fileName\":\"" + safeName + "\"}", 0, "")
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("url", db.JStr("/common/download?fileName=" + safeName))
+		out.Set("fileName", db.JStr(safeName))
+		out.Set("newFileName", db.JStr(safeName))
+		out.Set("originalFilename", db.JStr(f.filename))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// GET /common/download?fileName=<safeName>
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/download"
+		summary: "Download an uploaded file via grove.web SendFile (fs.Lstat guarded)"
+		tag: "Common"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let fileName = ctx.QueryOr("fileName", "")
+		if !IsSafeFlatFilename(fileName) {
+			return .Err(sprout.AppError.ValidationFailed("invalid download fileName"))
+		}
+		let fullPath = (*st).uploadDir + "/" + fileName
+		match ctx.SendFile(fullPath, fileName) {
+			.Ok(_) => .Ok(.())
+			.Err(e) => {
+				let kind = match e.kind {
+					.NotFound => sprout.SproutErrorKind.NotFound
+					_ => sprout.SproutErrorKind.Forbidden
+				}
+				.Err(sprout.AppError.New(kind, "download failed: " + e.ToString()))
+			}
+		}
+	})
+
+	m
+}

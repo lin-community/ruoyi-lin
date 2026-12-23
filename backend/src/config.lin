@@ -1,0 +1,191 @@
+//! Application configuration for RuoYi-Lin backend.
+//!
+//! Supports `MemoryStore` (default zero-dep), `KvStore` (optional snapshot persistence),
+//! and `MysqlStore` (production MySQL + parameterized `sql_builder`).
+
+import sprout
+import std.os
+import std.strings
+
+/// Persistent storage backend selection.
+pub enum StoreMode {
+	Memory
+	Kv
+	Mysql
+}
+
+def StoreMode: Eq {
+	pub fun Eq(self, other: StoreMode) -> Bool {
+		self.ToString() == other.ToString()
+	}
+}
+
+def StoreMode: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.Memory => "memory"
+			.Kv => "kv"
+			.Mysql => "mysql"
+		}
+	}
+}
+
+/// Cache backend selection (`memory` uses `lin-community/cache`, `redis` uses `lin-community/redis`).
+pub enum CacheMode {
+	Memory
+	Redis
+}
+
+def CacheMode: Eq {
+	pub fun Eq(self, other: CacheMode) -> Bool {
+		self.ToString() == other.ToString()
+	}
+}
+
+def CacheMode: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.Memory => "memory"
+			.Redis => "redis"
+		}
+	}
+}
+
+/// Top-level RuoYi-Lin backend configuration.
+pub struct RuoyiConfig {
+	pub env: sprout.EnvMode = .Dev
+	pub addr: String = "127.0.0.1:8080"
+	pub staticDir: String = "../frontend/dist"
+	pub uploadDir: String = ""
+	pub storeMode: StoreMode = .Memory
+	pub kvPath: String = "ruoyi_snapshot.kv"
+	pub mysqlDsn: String = ""
+	pub cacheMode: CacheMode = .Memory
+	pub redisAddr: String = "127.0.0.1:6379"
+	pub redisPassword: String = ""
+	pub jwtSecret: String = ""
+	pub jwtTtlSec: I64 = 7200
+	pub captchaEnabled: Bool = true
+	pub demoMode: Bool = false
+	pub maxLoginFailures: I64 = 5
+	pub lockDurationMs: I64 = 600_000
+	pub repeatSubmitWindowMs: I64 = 5000
+	pub rateLimitPerMinute: I64 = 600
+	pub maxUploadBytes: I64 = 10_485_760
+	pub argon2MemoryKiB: U32 = 128u32
+	pub argon2Iterations: U32 = 1u32
+	pub bcryptCost: I64 = 4
+	pub corsAllowOrigins: List[String] = []
+	pub exposeDocsInProd: Bool = false
+}
+
+const DEV_FALLBACK_JWT_KEY: String = "ruoyi-lin-local-dev-jwt-key-9f8a7c6b5e4d3a2b1c0d9e8f"
+
+fun EnvOr(key: String, fallback: String) -> String {
+	match os.LookupEnv(key) {
+		.Some(v) => {
+			let t = v.Trim()
+			if t.Len() > 0 {
+				t
+			} else {
+				fallback
+			}
+		}
+		.None => fallback
+	}
+}
+
+fun EnvBoolOr(key: String, fallback: Bool) -> Bool {
+	match os.LookupEnv(key) {
+		.Some(v) => {
+			let t = v.Trim().ToAsciiLower()
+			if t == "true" || t == "1" || t == "yes" { return true }
+			if t == "false" || t == "0" || t == "no" { return false }
+			fallback
+		}
+		.None => fallback
+	}
+}
+
+fun ParseStoreMode(raw: String) -> StoreMode {
+	let s = raw.Trim().ToAsciiLower()
+	if s == "kv" { return .Kv }
+	if s == "mysql" { return .Mysql }
+	.Memory
+}
+
+fun ParseCacheMode(raw: String) -> CacheMode {
+	let s = raw.Trim().ToAsciiLower()
+	if s == "redis" { return .Redis }
+	.Memory
+}
+
+def RuoyiConfig {
+	/// Returns default development configuration (zero external services required).
+	pub fun Default() -> RuoyiConfig {
+		RuoyiConfig{
+			env: .Dev
+			addr: "127.0.0.1:8080"
+			staticDir: "../frontend/dist"
+			uploadDir: os.TempDir() + "/ruoyi-lin-uploads"
+			storeMode: .Memory
+			cacheMode: .Memory
+			jwtSecret: DEV_FALLBACK_JWT_KEY
+			argon2MemoryKiB: 128u32
+			argon2Iterations: 1u32
+			bcryptCost: 4
+		}
+	}
+
+	/// Loads configuration from environment variables with Fail-Closed production defaults.
+	///
+	/// When `RUOYI_ENV=prod`, `RUOYI_JWT_SECRET` has NO default fallback so `sprout`
+	/// refuses startup unless a strong >= 32-byte key is explicitly supplied.
+	pub fun FromEnv() -> RuoyiConfig {
+		let envRaw = EnvOr("RUOYI_ENV", "dev").ToAsciiLower()
+		let envMode = if envRaw == "prod" || envRaw == "production" { sprout.EnvMode.Prod } else { sprout.EnvMode.Dev }
+		let jwtKey = match os.LookupEnv("RUOYI_JWT_SECRET") {
+			.Some(v) => v.Trim()
+			.None => if envMode == .Dev { DEV_FALLBACK_JWT_KEY } else { "" }
+		}
+		let argonMem = if envMode == .Prod { 19456u32 } else { 128u32 }
+		let argonIter = if envMode == .Prod { 2u32 } else { 1u32 }
+		let defaultUpload = os.TempDir() + "/ruoyi-lin-uploads"
+		RuoyiConfig{
+			env: envMode
+			addr: EnvOr("RUOYI_ADDR", "127.0.0.1:8080")
+			staticDir: EnvOr("RUOYI_STATIC_DIR", "../frontend/dist")
+			uploadDir: EnvOr("RUOYI_UPLOAD_DIR", defaultUpload)
+			storeMode: ParseStoreMode(EnvOr("RUOYI_STORE", "memory"))
+			kvPath: EnvOr("RUOYI_KV_PATH", "ruoyi_snapshot.kv")
+			mysqlDsn: EnvOr("RUOYI_MYSQL_DSN", "")
+			cacheMode: ParseCacheMode(EnvOr("RUOYI_CACHE", "memory"))
+			redisAddr: EnvOr("RUOYI_REDIS_ADDR", "127.0.0.1:6379")
+			redisPassword: EnvOr("RUOYI_REDIS_PASSWORD", "")
+			jwtSecret: jwtKey
+			captchaEnabled: EnvBoolOr("RUOYI_CAPTCHA_ENABLED", true)
+			demoMode: EnvBoolOr("RUOYI_DEMO_MODE", false)
+			argon2MemoryKiB: argonMem
+			argon2Iterations: argonIter
+			exposeDocsInProd: EnvBoolOr("RUOYI_EXPOSE_DOCS_IN_PROD", false)
+		}
+	}
+
+	/// Converts to `sprout.BootSecurityOptions` for fail-closed startup enforcement.
+	pub fun ToBootSecurityOptions(self) -> sprout.BootSecurityOptions {
+		sprout.BootSecurityOptions{
+			env: self.env
+			jwtSecret: self.jwtSecret
+			corsAllowOrigins: self.corsAllowOrigins
+			corsAllowCredentials: false
+			exposeInternalErrors: false
+			exposeDocsInProd: self.exposeDocsInProd
+			docsRequireAdmin: true
+			stripServerHeader: true
+			trustClientRequestId: false
+			maxLoginFailures: self.maxLoginFailures
+			rateLimitPerMinute: self.rateLimitPerMinute
+			maxRateLimitKeys: 65536
+		}
+	}
+}

@@ -1,0 +1,375 @@
+//! `MemoryStore` extensions for Dict Type, Dict Data, Config, and Notice CRUD.
+
+def MemoryStore {
+	// ── Dict Type & Data CRUD ─────────────────────────────────────
+
+	pub fun ListDictTypes(self, dictName: String, dictType: String, status: String, pq: PageQuery) -> PageResult[SysDictType] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysDictType] = []
+		var i: I64 = 0
+		for i < (*st).dictTypes.Len() {
+			let d = (*st).dictTypes[i]
+			if MatchesSubstr(d.dictName, dictName) && MatchesSubstr(d.dictType, dictType) && (status.Len() == 0 || d.status == status) {
+				matched.Push(d)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysDictType].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysDictType].Of(page, total)
+	}
+
+	pub fun FindDictTypeById(self, dictId: I64) -> ?SysDictType {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysDictType = .None
+		var i: I64 = 0
+		for i < (*st).dictTypes.Len() {
+			if (*st).dictTypes[i].dictId == dictId {
+				res = .Some((*st).dictTypes[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateDictType(self, input: SysDictType) -> SysDictType {
+		_ = <-self.lock
+		let st = self.state
+		var dt = input
+		let id = (*st).nextDictId
+		(*st).nextDictId = id + 1
+		dt.dictId = id
+		(*st).dictTypes.Push(dt)
+		_ = self.lock.TrySend(true)
+		dt
+	}
+
+	pub fun UpdateDictType(self, patch: SysDictType) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).dictTypes.Len() {
+			if (*st).dictTypes[i].dictId == patch.dictId {
+				(*st).dictTypes[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteDictTypes(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysDictType] = []
+		var i: I64 = 0
+		for i < (*st).dictTypes.Len() {
+			if !ContainsI64(ids, (*st).dictTypes[i].dictId) {
+				kept.Push((*st).dictTypes[i])
+			}
+			i += 1
+		}
+		(*st).dictTypes = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun ListDictData(self, dictType: String, dictLabel: String, status: String, pq: PageQuery) -> PageResult[SysDictData] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysDictData] = []
+		var i: I64 = 0
+		for i < (*st).dictData.Len() {
+			let d = (*st).dictData[i]
+			if (dictType.Len() == 0 || d.dictType == dictType) && MatchesSubstr(d.dictLabel, dictLabel) && (status.Len() == 0 || d.status == status) {
+				matched.Push(d)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysDictData].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysDictData].Of(page, total)
+	}
+
+	pub fun ListDictDataByType(self, dictType: String) -> List[SysDictData] {
+		_ = <-self.lock
+		let st = self.state
+		let out: List[SysDictData] = []
+		var i: I64 = 0
+		for i < (*st).dictData.Len() {
+			let d = (*st).dictData[i]
+			if d.dictType == dictType && d.status == "0" {
+				out.Push(d)
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		out
+	}
+
+	pub fun FindDictDataByCode(self, dictCode: I64) -> ?SysDictData {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysDictData = .None
+		var i: I64 = 0
+		for i < (*st).dictData.Len() {
+			if (*st).dictData[i].dictCode == dictCode {
+				res = .Some((*st).dictData[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateDictData(self, input: SysDictData) -> SysDictData {
+		_ = <-self.lock
+		let st = self.state
+		var dd = input
+		let code = (*st).nextDictCode
+		(*st).nextDictCode = code + 1
+		dd.dictCode = code
+		(*st).dictData.Push(dd)
+		_ = self.lock.TrySend(true)
+		dd
+	}
+
+	pub fun UpdateDictData(self, patch: SysDictData) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).dictData.Len() {
+			if (*st).dictData[i].dictCode == patch.dictCode {
+				(*st).dictData[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteDictData(self, codes: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysDictData] = []
+		var i: I64 = 0
+		for i < (*st).dictData.Len() {
+			if !ContainsI64(codes, (*st).dictData[i].dictCode) {
+				kept.Push((*st).dictData[i])
+			}
+			i += 1
+		}
+		(*st).dictData = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	// ── Config & Notice CRUD ──────────────────────────────────────
+
+	pub fun ListConfigs(self, configName: String, configKey: String, configType: String, pq: PageQuery) -> PageResult[SysConfig] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysConfig] = []
+		var i: I64 = 0
+		for i < (*st).configs.Len() {
+			let c = (*st).configs[i]
+			if MatchesSubstr(c.configName, configName) && MatchesSubstr(c.configKey, configKey) && (configType.Len() == 0 || c.configType == configType) {
+				matched.Push(c)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysConfig].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysConfig].Of(page, total)
+	}
+
+	pub fun FindConfigById(self, configId: I64) -> ?SysConfig {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysConfig = .None
+		var i: I64 = 0
+		for i < (*st).configs.Len() {
+			if (*st).configs[i].configId == configId {
+				res = .Some((*st).configs[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun FindConfigValueByKey(self, configKey: String) -> ?String {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?String = .None
+		var i: I64 = 0
+		for i < (*st).configs.Len() {
+			if (*st).configs[i].configKey == configKey {
+				res = .Some((*st).configs[i].configValue)
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateConfig(self, input: SysConfig) -> SysConfig {
+		_ = <-self.lock
+		let st = self.state
+		var c = input
+		let id = (*st).nextConfigId
+		(*st).nextConfigId = id + 1
+		c.configId = id
+		(*st).configs.Push(c)
+		_ = self.lock.TrySend(true)
+		c
+	}
+
+	pub fun UpdateConfig(self, patch: SysConfig) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).configs.Len() {
+			if (*st).configs[i].configId == patch.configId {
+				(*st).configs[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteConfigs(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysConfig] = []
+		var i: I64 = 0
+		for i < (*st).configs.Len() {
+			if !ContainsI64(ids, (*st).configs[i].configId) {
+				kept.Push((*st).configs[i])
+			}
+			i += 1
+		}
+		(*st).configs = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun ListNotices(self, noticeTitle: String, noticeType: String, createBy: String, pq: PageQuery) -> PageResult[SysNotice] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysNotice] = []
+		var i: I64 = 0
+		for i < (*st).notices.Len() {
+			let n = (*st).notices[i]
+			if MatchesSubstr(n.noticeTitle, noticeTitle) && (noticeType.Len() == 0 || n.noticeType == noticeType) && MatchesSubstr(n.createBy, createBy) {
+				matched.Push(n)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysNotice].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysNotice].Of(page, total)
+	}
+
+	pub fun FindNoticeById(self, noticeId: I64) -> ?SysNotice {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysNotice = .None
+		var i: I64 = 0
+		for i < (*st).notices.Len() {
+			if (*st).notices[i].noticeId == noticeId {
+				res = .Some((*st).notices[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateNotice(self, input: SysNotice) -> SysNotice {
+		_ = <-self.lock
+		let st = self.state
+		var n = input
+		let id = (*st).nextNoticeId
+		(*st).nextNoticeId = id + 1
+		n.noticeId = id
+		(*st).notices.Push(n)
+		_ = self.lock.TrySend(true)
+		n
+	}
+
+	pub fun UpdateNotice(self, patch: SysNotice) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).notices.Len() {
+			if (*st).notices[i].noticeId == patch.noticeId {
+				(*st).notices[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteNotices(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysNotice] = []
+		var i: I64 = 0
+		for i < (*st).notices.Len() {
+			if !ContainsI64(ids, (*st).notices[i].noticeId) {
+				kept.Push((*st).notices[i])
+			}
+			i += 1
+		}
+		(*st).notices = kept
+		_ = self.lock.TrySend(true)
+	}
+}

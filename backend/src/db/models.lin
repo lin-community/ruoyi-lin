@@ -1,0 +1,301 @@
+//! RuoYi-Vue v3.9.2 domain models, pagination contracts, and 5-level DataScope constants.
+
+/// DataScope constants matching RuoYi-Vue v3.9.2 `sys_role.data_scope`.
+pub const DATA_SCOPE_ALL: I64 = 1
+pub const DATA_SCOPE_CUSTOM: I64 = 2
+pub const DATA_SCOPE_DEPT: I64 = 3
+pub const DATA_SCOPE_DEPT_AND_CHILD: I64 = 4
+pub const DATA_SCOPE_SELF: I64 = 5
+
+/// Standard RuoYi paginated query parameters.
+pub struct PageQuery {
+	pub pageNum: I64 = 1
+	pub pageSize: I64 = 10
+	pub orderByColumn: String = ""
+	pub isAsc: String = "asc"
+}
+
+/// Generic RuoYi paginated result envelope (`{ rows, total, code, msg }`).
+pub struct PageResult[T] {
+	pub rows: List[T]
+	pub total: I64
+	pub code: I64 = 200
+	pub msg: String = "查询成功"
+}
+
+def[T] PageResult[T] {
+	pub fun Of(rows: List[T], total: I64) -> PageResult[T] {
+		PageResult[T]{
+			rows: rows
+			total: total
+			code: 200
+			msg: "查询成功"
+		}
+	}
+}
+
+/// Resolved 5-level data scope context for the authenticated caller.
+pub struct DataScopeContext {
+	pub userId: I64
+	pub deptId: I64
+	pub isAdmin: Bool
+	pub dataScope: I64
+	pub customDeptIds: List[I64]
+	pub deptAndChildIds: List[I64]
+}
+
+/// Department entity (`sys_dept`).
+pub struct SysDept {
+	pub deptId: I64
+	pub parentId: I64
+	pub ancestors: String
+	pub deptName: String
+	pub orderNum: I64
+	pub leader: String
+	pub phone: String
+	pub email: String
+	pub status: String
+	pub delFlag: String = "0"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+}
+
+/// User entity (`sys_user`).
+pub struct SysUser {
+	pub userId: I64
+	pub deptId: I64
+	pub userName: String
+	pub nickName: String
+	pub userType: String = "00"
+	pub email: String = ""
+	pub phonenumber: String = ""
+	pub sex: String = "0"
+	pub avatar: String = ""
+	pub password: String = ""
+	pub status: String = "0"
+	pub delFlag: String = "0"
+	pub loginIp: String = ""
+	pub loginDate: String = ""
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+	pub roleIds: List[I64] = []
+	pub postIds: List[I64] = []
+}
+
+/// Post entity (`sys_post`).
+pub struct SysPost {
+	pub postId: I64
+	pub postCode: String
+	pub postName: String
+	pub postSort: I64
+	pub status: String
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// Role entity (`sys_role`).
+pub struct SysRole {
+	pub roleId: I64
+	pub roleName: String
+	pub roleKey: String
+	pub roleSort: I64
+	pub dataScope: String = "1"
+	pub menuCheckStrictly: Bool = true
+	pub deptCheckStrictly: Bool = true
+	pub status: String = "0"
+	pub delFlag: String = "0"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+	pub menuIds: List[I64] = []
+	pub deptIds: List[I64] = []
+}
+
+/// Menu / route / button permission entity (`sys_menu`).
+pub struct SysMenu {
+	pub menuId: I64
+	pub menuName: String
+	pub parentId: I64
+	pub orderNum: I64
+	pub path: String
+	pub component: String = ""
+	pub query: String = ""
+	pub routeName: String = ""
+	pub isFrame: String = "1"
+	pub isCache: String = "0"
+	pub menuType: String = "C"
+	pub visible: String = "0"
+	pub status: String = "0"
+	pub perms: String = ""
+	pub icon: String = "#"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// Dictionary type entity (`sys_dict_type`).
+pub struct SysDictType {
+	pub dictId: I64
+	pub dictName: String
+	pub dictType: String
+	pub status: String = "0"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// Dictionary data entity (`sys_dict_data`).
+pub struct SysDictData {
+	pub dictCode: I64
+	pub dictSort: I64
+	pub dictLabel: String
+	pub dictValue: String
+	pub dictType: String
+	pub cssClass: String = ""
+	pub listClass: String = "default"
+	pub isDefault: String = "N"
+	pub status: String = "0"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// System config parameter entity (`sys_config`).
+pub struct SysConfig {
+	pub configId: I64
+	pub configName: String
+	pub configKey: String
+	pub configValue: String
+	pub configType: String = "N"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// Notice / announcement entity (`sys_notice`).
+pub struct SysNotice {
+	pub noticeId: I64
+	pub noticeTitle: String
+	pub noticeType: String = "1"
+	pub noticeContent: String = ""
+	pub status: String = "0"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// Operation audit log (`sys_oper_log`, carries CSPRNG-UUIDv7 `traceId`).
+pub struct SysOperLog {
+	pub operId: I64
+	pub traceId: String = ""
+	pub title: String = ""
+	pub businessType: I64 = 0
+	pub method: String = ""
+	pub requestMethod: String = ""
+	pub operatorType: I64 = 1
+	pub operName: String = ""
+	pub deptName: String = ""
+	pub operUrl: String = ""
+	pub operIp: String = ""
+	pub operLocation: String = "Local"
+	pub operParam: String = ""
+	pub jsonResult: String = ""
+	pub status: I64 = 0
+	pub errorMsg: String = ""
+	pub operTime: String = ""
+	pub costTime: I64 = 0
+}
+
+/// Login audit record (`sys_logininfor`, carries CSPRNG-UUIDv7 `traceId`).
+pub struct SysLoginInfor {
+	pub infoId: I64
+	pub traceId: String = ""
+	pub userName: String = ""
+	pub ipaddr: String = ""
+	pub loginLocation: String = "Local"
+	pub browser: String = "API"
+	pub os: String = "Lin"
+	pub status: String = "0"
+	pub msg: String = ""
+	pub loginTime: String = ""
+}
+
+/// Active online user session tracked by JWT `jti` (`tokenId`).
+pub struct OnlineUser {
+	pub tokenId: String
+	pub userId: I64
+	pub userName: String
+	pub deptName: String
+	pub ipaddr: String
+	pub loginLocation: String
+	pub browser: String
+	pub os: String
+	pub loginTime: I64
+}
+
+/// Scheduled job (`sys_job`, strictly whitelisted `invokeTarget`).
+pub struct SysJob {
+	pub jobId: I64
+	pub jobName: String
+	pub jobGroup: String = "DEFAULT"
+	pub invokeTarget: String
+	pub cronExpression: String
+	pub misfirePolicy: String = "3"
+	pub concurrent: String = "1"
+	pub status: String = "0"
+	pub createBy: String = "admin"
+	pub createTime: String = ""
+	pub remark: String = ""
+}
+
+/// Scheduled job execution log (`sys_job_log`, carries ULID `runId`).
+pub struct SysJobLog {
+	pub jobLogId: I64
+	pub runId: String = ""
+	pub jobName: String
+	pub jobGroup: String
+	pub invokeTarget: String
+	pub jobMessage: String = ""
+	pub status: String = "0"
+	pub exceptionInfo: String = ""
+	pub createTime: String = ""
+}
+
+/// Complete permission list across all 14 RuoYi-Lin modules for admin expansion.
+pub fun AllPermissions() -> List[String] {
+	["*:*:*", "system:user:list", "system:user:query", "system:user:add", "system:user:edit", "system:user:remove", "system:user:export", "system:user:resetPwd", "system:dept:list", "system:dept:query", "system:dept:add", "system:dept:edit", "system:dept:remove", "system:post:list", "system:post:query", "system:post:add", "system:post:edit", "system:post:remove", "system:post:export", "system:menu:list", "system:menu:query", "system:menu:add", "system:menu:edit", "system:menu:remove", "system:role:list", "system:role:query", "system:role:add", "system:role:edit", "system:role:remove", "system:role:export", "system:dict:list", "system:dict:query", "system:dict:add", "system:dict:edit", "system:dict:remove", "system:dict:export", "system:config:list", "system:config:query", "system:config:add", "system:config:edit", "system:config:remove", "system:config:export", "system:notice:list", "system:notice:query", "system:notice:add", "system:notice:edit", "system:notice:remove", "monitor:operlog:list", "monitor:operlog:remove", "monitor:operlog:export", "monitor:logininfor:list", "monitor:logininfor:remove", "monitor:logininfor:unlock", "monitor:logininfor:export", "monitor:online:list", "monitor:online:forceLogout", "monitor:job:list", "monitor:job:query", "monitor:job:add", "monitor:job:edit", "monitor:job:remove", "monitor:job:changeStatus", "monitor:job:export", "monitor:server:list", "monitor:cache:list", "monitor:cache:remove"]
+}
+
+/// Parses a `sys_role.data_scope` string into an integer constant (defaults to `DATA_SCOPE_SELF`).
+pub fun ParseDataScopeInt(s: String) -> I64 {
+	match s {
+		"1" => DATA_SCOPE_ALL
+		"2" => DATA_SCOPE_CUSTOM
+		"3" => DATA_SCOPE_DEPT
+		"4" => DATA_SCOPE_DEPT_AND_CHILD
+		"5" => DATA_SCOPE_SELF
+		_ => DATA_SCOPE_SELF
+	}
+}
+
+/// Checks whether a list of `I64` contains `target`.
+pub fun ContainsI64(items: List[I64], target: I64) -> Bool {
+	var i: I64 = 0
+	for i < items.Len() {
+		if items[i] == target { return true }
+		i += 1
+	}
+	false
+}
+
+/// Checks whether a list of `String` contains `target`.
+pub fun ContainsStr(items: List[String], target: String) -> Bool {
+	var i: I64 = 0
+	for i < items.Len() {
+		if items[i] == target { return true }
+		i += 1
+	}
+	false
+}

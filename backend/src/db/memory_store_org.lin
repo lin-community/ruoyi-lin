@@ -1,0 +1,482 @@
+//! `MemoryStore` extensions for Dept, Post, Menu, and Role CRUD.
+
+import sprout
+
+def MemoryStore {
+	// ── Department CRUD ───────────────────────────────────────────
+
+	pub fun ListDepts(self, deptName: String, status: String, scope: DataScopeContext) -> List[SysDept] {
+		_ = <-self.lock
+		let st = self.state
+		let out: List[SysDept] = []
+		var i: I64 = 0
+		for i < (*st).depts.Len() {
+			let d = (*st).depts[i]
+			if d.delFlag == "0" && DeptVisibleInScope(d, scope) {
+				if MatchesSubstr(d.deptName, deptName) && (status.Len() == 0 || d.status == status) {
+					out.Push(d)
+				}
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		out
+	}
+
+	pub fun ListDeptsExclude(self, excludeId: I64) -> List[SysDept] {
+		_ = <-self.lock
+		let st = self.state
+		let excl = CollectDeptAndChildrenLocked((*st).depts, excludeId)
+		let out: List[SysDept] = []
+		var i: I64 = 0
+		for i < (*st).depts.Len() {
+			let d = (*st).depts[i]
+			if d.delFlag == "0" && !ContainsI64(excl, d.deptId) {
+				out.Push(d)
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		out
+	}
+
+	pub fun FindDeptById(self, deptId: I64) -> ?SysDept {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysDept = .None
+		var i: I64 = 0
+		for i < (*st).depts.Len() {
+			if (*st).depts[i].deptId == deptId && (*st).depts[i].delFlag == "0" {
+				res = .Some((*st).depts[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateDept(self, input: SysDept) -> SysDept {
+		_ = <-self.lock
+		let st = self.state
+		var parentAnc = "0"
+		var i: I64 = 0
+		for i < (*st).depts.Len() {
+			if (*st).depts[i].deptId == input.parentId && (*st).depts[i].delFlag == "0" {
+				parentAnc = (*st).depts[i].ancestors + "," + input.parentId.ToString()
+				break
+			}
+			i += 1
+		}
+		var d = input
+		let id = (*st).nextDeptId
+		(*st).nextDeptId = id + 1
+		d.deptId = id
+		d.ancestors = parentAnc
+		d.delFlag = "0"
+		(*st).depts.Push(d)
+		_ = self.lock.TrySend(true)
+		d
+	}
+
+	pub fun UpdateDept(self, patch: SysDept) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).depts.Len() {
+			if (*st).depts[i].deptId == patch.deptId && (*st).depts[i].delFlag == "0" {
+				var cur = (*st).depts[i]
+				if patch.deptName.Len() > 0 {
+					cur.deptName = patch.deptName
+				}
+				cur.parentId = patch.parentId
+				cur.orderNum = patch.orderNum
+				cur.leader = patch.leader
+				cur.phone = patch.phone
+				cur.email = patch.email
+				if patch.status.Len() > 0 {
+					cur.status = patch.status
+				}
+				(*st).depts[i] = cur
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteDept(self, deptId: I64) -> Unit ! sprout.AppError {
+		_ = <-self.lock
+		let st = self.state
+		var i: I64 = 0
+		for i < (*st).depts.Len() {
+			if (*st).depts[i].delFlag == "0" && (*st).depts[i].parentId == deptId {
+				_ = self.lock.TrySend(true)
+				return .Err(sprout.AppError.Conflict("cannot delete department with active child departments"))
+			}
+			i += 1
+		}
+		i = 0
+		for i < (*st).depts.Len() {
+			if (*st).depts[i].deptId == deptId {
+				var d = (*st).depts[i]
+				d.delFlag = "2"
+				(*st).depts[i] = d
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		.Ok(.())
+	}
+
+	// ── Post CRUD ─────────────────────────────────────────────────
+
+	pub fun ListPosts(self, postCode: String, postName: String, status: String, pq: PageQuery) -> PageResult[SysPost] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysPost] = []
+		var i: I64 = 0
+		for i < (*st).posts.Len() {
+			let p = (*st).posts[i]
+			if MatchesSubstr(p.postCode, postCode) && MatchesSubstr(p.postName, postName) && (status.Len() == 0 || p.status == status) {
+				matched.Push(p)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysPost].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysPost].Of(page, total)
+	}
+
+	pub fun AllPosts(self) -> List[SysPost] {
+		_ = <-self.lock
+		let out = List[SysPost].WithCapacity((*self.state).posts.Len())
+		out.AppendAll((*self.state).posts)
+		_ = self.lock.TrySend(true)
+		out
+	}
+
+	pub fun FindPostById(self, postId: I64) -> ?SysPost {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysPost = .None
+		var i: I64 = 0
+		for i < (*st).posts.Len() {
+			if (*st).posts[i].postId == postId {
+				res = .Some((*st).posts[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreatePost(self, input: SysPost) -> SysPost {
+		_ = <-self.lock
+		let st = self.state
+		var p = input
+		let id = (*st).nextPostId
+		(*st).nextPostId = id + 1
+		p.postId = id
+		(*st).posts.Push(p)
+		_ = self.lock.TrySend(true)
+		p
+	}
+
+	pub fun UpdatePost(self, patch: SysPost) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).posts.Len() {
+			if (*st).posts[i].postId == patch.postId {
+				(*st).posts[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeletePosts(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysPost] = []
+		var i: I64 = 0
+		for i < (*st).posts.Len() {
+			if !ContainsI64(ids, (*st).posts[i].postId) {
+				kept.Push((*st).posts[i])
+			}
+			i += 1
+		}
+		(*st).posts = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	// ── Menu CRUD ─────────────────────────────────────────────────
+
+	pub fun ListMenus(self, menuName: String, status: String) -> List[SysMenu] {
+		_ = <-self.lock
+		let st = self.state
+		let out: List[SysMenu] = []
+		var i: I64 = 0
+		for i < (*st).menus.Len() {
+			let m = (*st).menus[i]
+			if MatchesSubstr(m.menuName, menuName) && (status.Len() == 0 || m.status == status) {
+				out.Push(m)
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		out
+	}
+
+	pub fun FindMenuById(self, menuId: I64) -> ?SysMenu {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysMenu = .None
+		var i: I64 = 0
+		for i < (*st).menus.Len() {
+			if (*st).menus[i].menuId == menuId {
+				res = .Some((*st).menus[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateMenu(self, input: SysMenu) -> SysMenu {
+		_ = <-self.lock
+		let st = self.state
+		var m = input
+		let id = (*st).nextMenuId
+		(*st).nextMenuId = id + 1
+		m.menuId = id
+		(*st).menus.Push(m)
+		_ = self.lock.TrySend(true)
+		m
+	}
+
+	pub fun UpdateMenu(self, patch: SysMenu) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).menus.Len() {
+			if (*st).menus[i].menuId == patch.menuId {
+				(*st).menus[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteMenu(self, menuId: I64) -> Unit ! sprout.AppError {
+		_ = <-self.lock
+		let st = self.state
+		var i: I64 = 0
+		for i < (*st).menus.Len() {
+			if (*st).menus[i].parentId == menuId {
+				_ = self.lock.TrySend(true)
+				return .Err(sprout.AppError.Conflict("cannot delete menu with child entries"))
+			}
+			i += 1
+		}
+		let kept: List[SysMenu] = []
+		i = 0
+		for i < (*st).menus.Len() {
+			if (*st).menus[i].menuId != menuId {
+				kept.Push((*st).menus[i])
+			}
+			i += 1
+		}
+		(*st).menus = kept
+		_ = self.lock.TrySend(true)
+		.Ok(.())
+	}
+
+	// ── Role CRUD & DataScope ─────────────────────────────────────
+
+	pub fun ListRoles(self, roleName: String, roleKey: String, status: String, pq: PageQuery) -> PageResult[SysRole] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysRole] = []
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			let r = (*st).roles[i]
+			if r.delFlag == "0" && MatchesSubstr(r.roleName, roleName) && MatchesSubstr(r.roleKey, roleKey) && (status.Len() == 0 || r.status == status) {
+				matched.Push(r)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysRole].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysRole].Of(page, total)
+	}
+
+	pub fun AllRoles(self) -> List[SysRole] {
+		_ = <-self.lock
+		let st = self.state
+		let out: List[SysRole] = []
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			if (*st).roles[i].delFlag == "0" {
+				out.Push((*st).roles[i])
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		out
+	}
+
+	pub fun FindRoleById(self, roleId: I64) -> ?SysRole {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysRole = .None
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			if (*st).roles[i].roleId == roleId && (*st).roles[i].delFlag == "0" {
+				res = .Some((*st).roles[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateRole(self, input: SysRole) -> SysRole {
+		_ = <-self.lock
+		let st = self.state
+		var r = input
+		let id = (*st).nextRoleId
+		(*st).nextRoleId = id + 1
+		r.roleId = id
+		r.delFlag = "0"
+		(*st).roles.Push(r)
+		_ = self.lock.TrySend(true)
+		r
+	}
+
+	pub fun UpdateRole(self, patch: SysRole) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			if (*st).roles[i].roleId == patch.roleId && (*st).roles[i].delFlag == "0" {
+				var cur = (*st).roles[i]
+				if patch.roleName.Len() > 0 {
+					cur.roleName = patch.roleName
+				}
+				if patch.roleKey.Len() > 0 {
+					cur.roleKey = patch.roleKey
+				}
+				cur.roleSort = patch.roleSort
+				if patch.status.Len() > 0 {
+					cur.status = patch.status
+				}
+				if patch.dataScope.Len() > 0 {
+					cur.dataScope = patch.dataScope
+				}
+				cur.remark = patch.remark
+				cur.menuIds = patch.menuIds
+				cur.deptIds = patch.deptIds
+				(*st).roles[i] = cur
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun UpdateRoleDataScope(self, roleId: I64, dataScope: String, deptIds: List[I64]) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			if (*st).roles[i].roleId == roleId && (*st).roles[i].delFlag == "0" {
+				var cur = (*st).roles[i]
+				cur.dataScope = dataScope
+				cur.deptIds = deptIds
+				(*st).roles[i] = cur
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun UpdateRoleStatus(self, roleId: I64, status: String) -> Unit ! sprout.AppError {
+		if roleId == 1 {
+			return .Err(sprout.AppError.Forbidden("cannot disable super administrator role"))
+		}
+		_ = <-self.lock
+		let st = self.state
+		var found = false
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			if (*st).roles[i].roleId == roleId && (*st).roles[i].delFlag == "0" {
+				var r = (*st).roles[i]
+				r.status = status
+				(*st).roles[i] = r
+				found = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		if !found { return .Err(sprout.AppError.NotFound("role not found")) }
+		.Ok(.())
+	}
+
+	pub fun DeleteRoles(self, ids: List[I64]) -> Unit ! sprout.AppError {
+		if ContainsI64(ids, 1) {
+			return .Err(sprout.AppError.Forbidden("cannot delete super administrator role"))
+		}
+		_ = <-self.lock
+		let st = self.state
+		var i: I64 = 0
+		for i < (*st).roles.Len() {
+			if ContainsI64(ids, (*st).roles[i].roleId) {
+				var r = (*st).roles[i]
+				r.delFlag = "2"
+				(*st).roles[i] = r
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		.Ok(.())
+	}
+}

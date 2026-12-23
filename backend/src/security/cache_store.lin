@@ -1,0 +1,208 @@
+//! Unified `CacheService` backed by `lin-community/cache` (default memory)
+//! with optional `lin-community/redis` pool backend and RuoYi `/monitor/cache/*` inspection.
+
+import cache
+import redis
+import sprout
+import std.strings
+import std.time
+
+struct CacheKeyIndex {
+	keys: Map[String, Bool]
+}
+
+/// Thread-safe cache service supporting default in-memory `cache.Cache` and optional `redis.Pool`.
+pub struct CacheService {
+	mem: cache.Cache[String]
+	redisPool: ?redis.Pool
+	keyIndex: ^CacheKeyIndex
+	lock: Channel[Bool]
+	modeName: String
+}
+
+/// Summary statistics returned for `/monitor/cache` and `/monitor/server`.
+pub struct CacheMetrics {
+	pub mode: String
+	pub hits: I64
+	pub misses: I64
+	pub evictions: I64
+	pub len: I64
+	pub hitRate: F64
+}
+
+fun ParseHostPort(addr: String) -> struct(String, I64) {
+	if let .Some(idx) = addr.LastIndexOf(":") {
+		let host = addr.Slice(0, idx)
+		let portStr = addr.Slice(idx + 1, addr.Len()).Trim()
+		let port = match I64.Parse(portStr) {
+			.Some(p) => p
+			.None => 6379
+		}
+		return .(if host.Len() > 0 { host } else { "127.0.0.1" }, port)
+	}
+	.(addr, 6379)
+}
+
+def CacheService {
+	/// Creates a zero-dependency in-memory `CacheService` using `cache.Cache`.
+	pub fun NewMemory(capacity: I64) -> CacheService ! sprout.AppError {
+		let cap = if capacity < 64 { 4096 } else { capacity }
+		let c = match cache.Cache[String].New(cache.CacheOptions.TinyLfu(cap)) {
+			.Ok(v) => v
+			.Err(e) => return .Err(sprout.AppError.InvalidConfig("cache init failed: " + e.ToString()))
+		}
+		let lock = Channel[Bool].New(1)
+		_ = lock.TrySend(true)
+		.Ok(CacheService{
+			mem: c
+			redisPool: .None
+			keyIndex: box CacheKeyIndex{ keys: [:] }
+			lock: lock
+			modeName: "memory"
+		})
+	}
+
+	/// Creates a `CacheService` backed by a `redis.Pool` (with local fallback cache for metrics).
+	pub fun NewRedis(addr: String, password: String) -> CacheService ! sprout.AppError {
+		let base = try CacheService.NewMemory(4096)
+		let hp = ParseHostPort(addr)
+		var clientOpts = redis.Options.Default()
+		clientOpts.host = hp.0
+		clientOpts.port = hp.1
+		clientOpts.password = password
+		let poolOpts = redis.PoolOptions{ client: clientOpts; maxOpen: 8; waitTimeoutMs: 2000 }
+		let pool = match redis.Pool.Open(poolOpts) {
+			.Ok(p) => p
+			.Err(e) => return .Err(sprout.AppError.Internal("redis pool open failed: " + e.ToString()))
+		}
+		.Ok(CacheService{
+			mem: base.mem
+			redisPool: .Some(pool)
+			keyIndex: base.keyIndex
+			lock: base.lock
+			modeName: "redis"
+		})
+	}
+
+	pub fun Set(self, key: String, val: String, ttlMs: I64) -> Unit ! sprout.AppError {
+		if let .Some(pool) = self.redisPool {
+			let res = pool.WithClient((c: ^redis.Client) => {
+				if ttlMs > 0 {
+					(*c).SetPx(key, val, ttlMs)
+				} else {
+					(*c).Set(key, val)
+				}
+			})
+			match res {
+				.Ok(_) => {}
+				.Err(e) => return .Err(sprout.AppError.Internal("redis set failed: " + e.ToString()))
+			}
+		}
+		match self.mem.Set(key, val, ttlMs) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(sprout.AppError.Internal("cache set failed: " + e.ToString()))
+		}
+		_ = <-self.lock
+		(*self.keyIndex).keys.Set(key, true)
+		_ = self.lock.TrySend(true)
+		.Ok(.())
+	}
+
+	pub fun Get(self, key: String) -> ?String {
+		if let .Some(pool) = self.redisPool {
+			let res = pool.WithClient((c: ^redis.Client) => { (*c).Get(key) })
+			match res {
+				.Ok(v) => return v
+				.Err(_) => {}
+			}
+		}
+		self.mem.Get(key)
+	}
+
+	pub fun Delete(self, key: String) -> Bool {
+		if let .Some(pool) = self.redisPool {
+			_ = pool.WithClient((c: ^redis.Client) => { (*c).Del([key]) })
+		}
+		_ = <-self.lock
+		_ = (*self.keyIndex).keys.Delete(key)
+		_ = self.lock.TrySend(true)
+		self.mem.Delete(key)
+	}
+
+	pub fun DeleteByPrefix(self, prefix: String) -> I64 {
+		let toDelete: List[String] = []
+		_ = <-self.lock
+		for k, _ in (*self.keyIndex).keys {
+			if k.StartsWith(prefix) {
+				toDelete.Push(k)
+			}
+		}
+		var i: I64 = 0
+		for i < toDelete.Len() {
+			_ = (*self.keyIndex).keys.Delete(toDelete[i])
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		var removed: I64 = 0
+		i = 0
+		for i < toDelete.Len() {
+			if self.mem.Delete(toDelete[i]) {
+				removed += 1
+			}
+			i += 1
+		}
+		removed
+	}
+
+	pub fun ListKeysByPrefix(self, prefix: String) -> List[String] {
+		let out: List[String] = []
+		_ = <-self.lock
+		for k, _ in (*self.keyIndex).keys {
+			if prefix.Len() == 0 || k.StartsWith(prefix) {
+				out.Push(k)
+			}
+		}
+		_ = self.lock.TrySend(true)
+		// Filter out expired entries transparently
+		let alive: List[String] = []
+		var i: I64 = 0
+		for i < out.Len() {
+			if let .Some(_) = self.mem.Get(out[i]) {
+				alive.Push(out[i])
+			}
+			i += 1
+		}
+		alive
+	}
+
+	pub fun ClearAll(self) {
+		_ = <-self.lock
+		(*self.keyIndex).keys = [:]
+		_ = self.lock.TrySend(true)
+		self.mem.Clear()
+	}
+
+	pub fun PurgeExpired(self) -> I64 {
+		self.mem.PurgeExpiredAt(time.NowNanos() / 1_000_000)
+	}
+
+	pub fun Metrics(self) -> CacheMetrics {
+		let st = self.mem.Stats()
+		let total = st.hits + st.misses
+		let rate = if total > 0 { st.hits as F64 * 100.0 / total as F64 } else { 100.0 }
+		CacheMetrics{
+			mode: self.modeName
+			hits: st.hits
+			misses: st.misses
+			evictions: st.evictions
+			len: st.len
+			hitRate: rate
+		}
+	}
+
+	pub fun Close(self) {
+		if let .Some(pool) = self.redisPool {
+			pool.Close()
+		}
+	}
+}

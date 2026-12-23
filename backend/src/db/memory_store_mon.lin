@@ -1,0 +1,350 @@
+//! `MemoryStore` extensions for OperLog, LoginInfor, Online Sessions, Jobs, JobLogs, and KV Snapshots.
+
+import std.json
+
+def MemoryStore {
+	// ── Audit Logs, Online Sessions & Jobs ────────────────────────
+
+	pub fun AddOperLog(self, input: SysOperLog) -> SysOperLog {
+		_ = <-self.lock
+		let st = self.state
+		var rec = input
+		let id = (*st).nextOperId
+		(*st).nextOperId = id + 1
+		rec.operId = id
+		(*st).operLogs.Push(rec)
+		_ = self.lock.TrySend(true)
+		rec
+	}
+
+	pub fun ListOperLogs(self, title: String, operName: String, pq: PageQuery) -> PageResult[SysOperLog] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysOperLog] = []
+		var i = (*st).operLogs.Len() - 1
+		for i >= 0 {
+			let o = (*st).operLogs[i]
+			if MatchesSubstr(o.title, title) && MatchesSubstr(o.operName, operName) {
+				matched.Push(o)
+			}
+			i -= 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysOperLog].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysOperLog].Of(page, total)
+	}
+
+	pub fun DeleteOperLogs(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysOperLog] = []
+		var i: I64 = 0
+		for i < (*st).operLogs.Len() {
+			if !ContainsI64(ids, (*st).operLogs[i].operId) {
+				kept.Push((*st).operLogs[i])
+			}
+			i += 1
+		}
+		(*st).operLogs = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun CleanOperLogs(self) {
+		_ = <-self.lock
+		(*self.state).operLogs = []
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun AddLoginInfor(self, input: SysLoginInfor) -> SysLoginInfor {
+		_ = <-self.lock
+		let st = self.state
+		var rec = input
+		let id = (*st).nextLoginId
+		(*st).nextLoginId = id + 1
+		rec.infoId = id
+		(*st).loginInfors.Push(rec)
+		_ = self.lock.TrySend(true)
+		rec
+	}
+
+	pub fun ListLoginInfors(self, userName: String, ipaddr: String, status: String, pq: PageQuery) -> PageResult[SysLoginInfor] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysLoginInfor] = []
+		var i = (*st).loginInfors.Len() - 1
+		for i >= 0 {
+			let l = (*st).loginInfors[i]
+			if MatchesSubstr(l.userName, userName) && MatchesSubstr(l.ipaddr, ipaddr) && (status.Len() == 0 || l.status == status) {
+				matched.Push(l)
+			}
+			i -= 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysLoginInfor].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysLoginInfor].Of(page, total)
+	}
+
+	pub fun DeleteLoginInfors(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysLoginInfor] = []
+		var i: I64 = 0
+		for i < (*st).loginInfors.Len() {
+			if !ContainsI64(ids, (*st).loginInfors[i].infoId) {
+				kept.Push((*st).loginInfors[i])
+			}
+			i += 1
+		}
+		(*st).loginInfors = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun CleanLoginInfors(self) {
+		_ = <-self.lock
+		(*self.state).loginInfors = []
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun PutOnlineUser(self, u: OnlineUser) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[OnlineUser] = []
+		var i: I64 = 0
+		for i < (*st).onlineUsers.Len() {
+			if (*st).onlineUsers[i].tokenId != u.tokenId {
+				kept.Push((*st).onlineUsers[i])
+			}
+			i += 1
+		}
+		kept.Push(u)
+		(*st).onlineUsers = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun RemoveOnlineUser(self, tokenId: String) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[OnlineUser] = []
+		var removed = false
+		var i: I64 = 0
+		for i < (*st).onlineUsers.Len() {
+			if (*st).onlineUsers[i].tokenId == tokenId {
+				removed = true
+			} else {
+				kept.Push((*st).onlineUsers[i])
+			}
+			i += 1
+		}
+		(*st).onlineUsers = kept
+		_ = self.lock.TrySend(true)
+		removed
+	}
+
+	pub fun ListOnlineUsers(self, userName: String, ipaddr: String, pq: PageQuery) -> PageResult[OnlineUser] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[OnlineUser] = []
+		var i: I64 = 0
+		for i < (*st).onlineUsers.Len() {
+			let o = (*st).onlineUsers[i]
+			if MatchesSubstr(o.userName, userName) && MatchesSubstr(o.ipaddr, ipaddr) {
+				matched.Push(o)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[OnlineUser].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[OnlineUser].Of(page, total)
+	}
+
+	pub fun ListJobs(self, jobName: String, jobGroup: String, status: String, pq: PageQuery) -> PageResult[SysJob] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysJob] = []
+		var i: I64 = 0
+		for i < (*st).jobs.Len() {
+			let j = (*st).jobs[i]
+			if MatchesSubstr(j.jobName, jobName) && (jobGroup.Len() == 0 || j.jobGroup == jobGroup) && (status.Len() == 0 || j.status == status) {
+				matched.Push(j)
+			}
+			i += 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysJob].WithCapacity(bounds.1 - bounds.0)
+		var k = bounds.0
+		for k < bounds.1 {
+			page.Push(matched[k])
+			k += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysJob].Of(page, total)
+	}
+
+	pub fun FindJobById(self, jobId: I64) -> ?SysJob {
+		_ = <-self.lock
+		let st = self.state
+		var res: ?SysJob = .None
+		var i: I64 = 0
+		for i < (*st).jobs.Len() {
+			if (*st).jobs[i].jobId == jobId {
+				res = .Some((*st).jobs[i])
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		res
+	}
+
+	pub fun CreateJob(self, input: SysJob) -> SysJob {
+		_ = <-self.lock
+		let st = self.state
+		var j = input
+		let id = (*st).nextJobId
+		(*st).nextJobId = id + 1
+		j.jobId = id
+		(*st).jobs.Push(j)
+		_ = self.lock.TrySend(true)
+		j
+	}
+
+	pub fun UpdateJob(self, patch: SysJob) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).jobs.Len() {
+			if (*st).jobs[i].jobId == patch.jobId {
+				(*st).jobs[i] = patch
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun UpdateJobStatus(self, jobId: I64, status: String) -> Bool {
+		_ = <-self.lock
+		let st = self.state
+		var ok = false
+		var i: I64 = 0
+		for i < (*st).jobs.Len() {
+			if (*st).jobs[i].jobId == jobId {
+				var cur = (*st).jobs[i]
+				cur.status = status
+				(*st).jobs[i] = cur
+				ok = true
+				break
+			}
+			i += 1
+		}
+		_ = self.lock.TrySend(true)
+		ok
+	}
+
+	pub fun DeleteJobs(self, ids: List[I64]) {
+		_ = <-self.lock
+		let st = self.state
+		let kept: List[SysJob] = []
+		var i: I64 = 0
+		for i < (*st).jobs.Len() {
+			if !ContainsI64(ids, (*st).jobs[i].jobId) {
+				kept.Push((*st).jobs[i])
+			}
+			i += 1
+		}
+		(*st).jobs = kept
+		_ = self.lock.TrySend(true)
+	}
+
+	pub fun AddJobLog(self, input: SysJobLog) -> SysJobLog {
+		_ = <-self.lock
+		let st = self.state
+		var rec = input
+		let id = (*st).nextJobLogId
+		(*st).nextJobLogId = id + 1
+		rec.jobLogId = id
+		(*st).jobLogs.Push(rec)
+		_ = self.lock.TrySend(true)
+		rec
+	}
+
+	pub fun ListJobLogs(self, jobName: String, pq: PageQuery) -> PageResult[SysJobLog] {
+		_ = <-self.lock
+		let st = self.state
+		let matched: List[SysJobLog] = []
+		var i = (*st).jobLogs.Len() - 1
+		for i >= 0 {
+			let l = (*st).jobLogs[i]
+			if MatchesSubstr(l.jobName, jobName) {
+				matched.Push(l)
+			}
+			i -= 1
+		}
+		let total = matched.Len()
+		let bounds = PaginateBounds(total, pq)
+		let page = List[SysJobLog].WithCapacity(bounds.1 - bounds.0)
+		var j = bounds.0
+		for j < bounds.1 {
+			page.Push(matched[j])
+			j += 1
+		}
+		_ = self.lock.TrySend(true)
+		PageResult[SysJobLog].Of(page, total)
+	}
+
+	pub fun CleanJobLogs(self) {
+		_ = <-self.lock
+		(*self.state).jobLogs = []
+		_ = self.lock.TrySend(true)
+	}
+
+	/// Serializes a summary JSON snapshot for `KvStore` persistence.
+	pub fun SnapshotSummaryJson(self) -> String {
+		_ = <-self.lock
+		let st = self.state
+		let m: Map[String, json.JsonValue] = [:]
+		m.Set("users", JInt((*st).users.Len()))
+		m.Set("depts", JInt((*st).depts.Len()))
+		m.Set("roles", JInt((*st).roles.Len()))
+		m.Set("menus", JInt((*st).menus.Len()))
+		m.Set("posts", JInt((*st).posts.Len()))
+		m.Set("configs", JInt((*st).configs.Len()))
+		m.Set("notices", JInt((*st).notices.Len()))
+		m.Set("jobs", JInt((*st).jobs.Len()))
+		m.Set("operLogs", JInt((*st).operLogs.Len()))
+		let cfgArr = List[json.JsonValue].WithCapacity((*st).configs.Len())
+		var i: I64 = 0
+		for i < (*st).configs.Len() {
+			cfgArr.Push(ConfigToJson((*st).configs[i]))
+			i += 1
+		}
+		m.Set("configItems", JArr(cfgArr))
+		_ = self.lock.TrySend(true)
+		JObj(m).ToString()
+	}
+}

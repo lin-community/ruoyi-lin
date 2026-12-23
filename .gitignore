@@ -1,0 +1,17 @@
+# Lin build & cache
+backend/.lin/
+.lin/
+*.exe
+*.out
+
+# Frontend dependencies & build output
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Local runtime & environment
+.env.local
+.env.*.local
+*.log
+.DS_Store
+Thumbs.db

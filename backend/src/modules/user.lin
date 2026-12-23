@@ -1,0 +1,500 @@
+//! System User module (`/system/user/*`), including 5-level `DataScope`,
+//! `ValidateOrderBy`, Mass Assignment schema defense, profile, and `xlsx` export.
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.middleware
+import ruoyi_backend.security
+import sprout
+import std.json
+import xlsx
+
+const USER_CREATE_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"userName\",\"nickName\"],\"additionalProperties\":false,\"properties\":{\"userName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":30},\"nickName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":30},\"password\":{\"type\":\"string\",\"maxLength\":128},\"deptId\":{\"type\":\"integer\"},\"email\":{\"type\":\"string\",\"maxLength\":50},\"phonenumber\":{\"type\":\"string\",\"maxLength\":20},\"sex\":{\"type\":\"string\",\"maxLength\":2},\"status\":{\"type\":\"string\",\"maxLength\":2},\"remark\":{\"type\":\"string\",\"maxLength\":500},\"postIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"roleIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}}"
+
+const USER_UPDATE_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"userId\"],\"additionalProperties\":false,\"properties\":{\"userId\":{\"type\":\"integer\"},\"userName\":{\"type\":\"string\",\"maxLength\":30},\"nickName\":{\"type\":\"string\",\"maxLength\":30},\"deptId\":{\"type\":\"integer\"},\"email\":{\"type\":\"string\",\"maxLength\":50},\"phonenumber\":{\"type\":\"string\",\"maxLength\":20},\"sex\":{\"type\":\"string\",\"maxLength\":2},\"status\":{\"type\":\"string\",\"maxLength\":2},\"remark\":{\"type\":\"string\",\"maxLength\":500},\"postIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"roleIds\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}}"
+
+const USER_STATUS_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"userId\",\"status\"],\"additionalProperties\":false,\"properties\":{\"userId\":{\"type\":\"integer\"},\"status\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2}}}"
+
+const USER_RESET_PWD_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"userId\",\"password\"],\"additionalProperties\":false,\"properties\":{\"userId\":{\"type\":\"integer\"},\"password\":{\"type\":\"string\",\"minLength\":5,\"maxLength\":128}}}"
+
+const USER_PROFILE_SCHEMA: String = "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"nickName\":{\"type\":\"string\",\"maxLength\":30},\"email\":{\"type\":\"string\",\"maxLength\":50},\"phonenumber\":{\"type\":\"string\",\"maxLength\":20},\"sex\":{\"type\":\"string\",\"maxLength\":2}}}"
+
+fun BuildUserRowsJson(st: ^AppState, users: List[db.SysUser]) -> List[json.JsonValue] {
+	let rows = List[json.JsonValue].WithCapacity(users.Len())
+	var i: I64 = 0
+	for i < users.Len() {
+		let u = users[i]
+		let dept = (*st).store.FindDeptById(u.deptId)
+		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
+		rows.Push(db.UserToJson(u, dept, rp.0))
+		i += 1
+	}
+	rows
+}
+
+fun ExportUsersWorkbook(st: ^AppState, users: List[db.SysUser]) -> xlsx.Workbook ! sprout.AppError {
+	var wb = xlsx.Workbook.New()
+	let sheetIdx = match wb.AddSheet("Users") {
+		.Ok(idx) => idx
+		.Err(e) => return .Err(sprout.AppError.Internal("xlsx add sheet failed: " + e.ToString()))
+	}
+	let headers = ["User ID", "User Name", "Nick Name", "Department", "Email", "Phone", "Status"]
+	var c: I64 = 0
+	for c < headers.Len() {
+		_ = wb.SetCell(sheetIdx, 1, c + 1, .Str(headers[c]))
+		c += 1
+	}
+	var r: I64 = 0
+	for r < users.Len() {
+		let u = users[r]
+		let deptName = match (*st).store.FindDeptById(u.deptId) {
+			.Some(d) => d.deptName
+			.None => ""
+		}
+		_ = wb.SetCell(sheetIdx, r + 2, 1, .Num(u.userId as F64))
+		_ = wb.SetCell(sheetIdx, r + 2, 2, .Str(u.userName))
+		_ = wb.SetCell(sheetIdx, r + 2, 3, .Str(u.nickName))
+		_ = wb.SetCell(sheetIdx, r + 2, 4, .Str(deptName))
+		_ = wb.SetCell(sheetIdx, r + 2, 5, .Str(u.email))
+		_ = wb.SetCell(sheetIdx, r + 2, 6, .Str(u.phonenumber))
+		_ = wb.SetCell(sheetIdx, r + 2, 7, .Str(u.status))
+		r += 1
+	}
+	.Ok(wb)
+}
+
+/// Builds the `/system/user` module.
+pub fun BuildUserModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("SystemUser", "/system/user")
+
+	// GET /system/user/list
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/list"
+		summary: "List users with 5-level DataScope and pagination"
+		tag: "User"
+		auth: .RequirePerms(["system:user:list"])
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let pq = ParsePageQuery(ctx)
+		try ValidateOptionalOrderBy(pq, db.USER_ORDER_COLS)
+		let scope = ResolveCallerScope(st, principal)
+		let deptId = match ctx.QueryIntOr("deptId", 0) {
+			.Ok(v) => v
+			.Err(_) => 0
+		}
+		let page = (*st).store.ListUsers(ctx.QueryOr("userName", ""), ctx.QueryOr("phonenumber", ""), ctx.QueryOr("status", ""), deptId, scope, pq)
+		OkTable(ctx, BuildUserRowsJson(st, page.rows), page.total)
+		.Ok(.())
+	})
+
+	// GET /system/user/deptTree
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/deptTree"
+		summary: "Get department tree for user management sidebar"
+		tag: "User"
+		auth: .RequirePerms(["system:user:list"])
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let scope = ResolveCallerScope(st, principal)
+		let depts = (*st).store.ListDepts("", "", scope)
+		let tree = db.BuildDeptTreeNodes(depts, 0, 0)
+		OkData(ctx, db.JArr(tree))
+		.Ok(.())
+	})
+
+	// GET /system/user/profile
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/profile"
+		summary: "Get current user profile"
+		tag: "User"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let uid = ResolveCallerUserId(st, principal)
+		let u = match (*st).store.FindUserById(uid) {
+			.Some(v) => v
+			.None => return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		let dept = (*st).store.FindDeptById(u.deptId)
+		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
+		var roleGroup = ""
+		var i: I64 = 0
+		for i < rp.0.Len() {
+			if i > 0 {
+				roleGroup = roleGroup + ","
+			}
+			roleGroup = roleGroup + rp.0[i].roleName
+			i += 1
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("data", db.UserToJson(u, dept, rp.0))
+		out.Set("roleGroup", db.JStr(roleGroup))
+		out.Set("postGroup", db.JStr(""))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// PUT /system/user/profile
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/profile"
+		summary: "Update current user profile"
+		tag: "User"
+		auth: .Authenticated
+		bodySchemaJson: USER_PROFILE_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let uid = ResolveCallerUserId(st, principal)
+		let cur = match (*st).store.FindUserById(uid) {
+			.Some(v) => v
+			.None => return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		var patch = cur
+		patch.nickName = ObjStr(bm, "nickName", cur.nickName)
+		patch.email = ObjStr(bm, "email", cur.email)
+		patch.phonenumber = ObjStr(bm, "phonenumber", cur.phonenumber)
+		patch.sex = ObjStr(bm, "sex", cur.sex)
+		_ = (*st).store.UpdateUser(patch)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "个人中心", 2, "user.UpdateProfile", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	// PUT /system/user/profile/updatePwd
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/profile/updatePwd"
+		summary: "Update current user password"
+		tag: "User"
+		auth: .Authenticated
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let uid = ResolveCallerUserId(st, principal)
+		let cur = match (*st).store.FindUserById(uid) {
+			.Some(v) => v
+			.None => return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		let oldPwd = ctx.QueryOr("oldPassword", "")
+		let newPwd = ctx.QueryOr("newPassword", "")
+		if oldPwd.Len() == 0 || newPwd.Len() < 5 {
+			return .Err(sprout.AppError.ValidationFailed("oldPassword and newPassword (>=5 chars) are required"))
+		}
+		let vr = security.VerifyDualPrefix(oldPwd, cur.password)
+		if !vr.valid {
+			return .Err(sprout.AppError.ValidationFailed("旧密码错误"))
+		}
+		let newHash = try (*st).pwPolicy.HashArgon2id(newPwd)
+		_ = (*st).store.UpdateUserPassword(uid, newHash)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "个人中心", 2, "user.UpdatePwd", "{\"password\":\"hidden\"}", 0, "")
+		OkMsg(ctx, "修改成功")
+		.Ok(.())
+	})
+
+	// GET /system/user/authRole/:userId
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/authRole/:userId"
+		summary: "Get assigned and available roles for a user"
+		tag: "User"
+		auth: .RequirePerms(["system:user:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let uid = match ctx.ParamIntStrict("userId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid userId"))
+		}
+		let u = match (*st).store.FindUserById(uid) {
+			.Some(v) => v
+			.None => return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		let dept = (*st).store.FindDeptById(u.deptId)
+		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
+		let allRoles = (*st).store.AllRoles()
+		let roleArr = List[json.JsonValue].WithCapacity(allRoles.Len())
+		var i: I64 = 0
+		for i < allRoles.Len() {
+			roleArr.Push(db.RoleToJson(allRoles[i]))
+			i += 1
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("user", db.UserToJson(u, dept, rp.0))
+		out.Set("roles", db.JArr(roleArr))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// PUT /system/user/authRole
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/authRole"
+		summary: "Assign roles to user"
+		tag: "User"
+		auth: .RequirePerms(["system:user:edit"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let uid = match ctx.QueryIntOr("userId", 0) {
+			.Ok(v) => v
+			.Err(_) => 0
+		}
+		if uid <= 0 {
+			return .Err(sprout.AppError.ValidationFailed("userId is required"))
+		}
+		let roleIdsRaw = ctx.QueryOr("roleIds", "")
+		let roleIds = if roleIdsRaw.Len() > 0 { try ParseIdList(roleIdsRaw) } else { List[I64].New() }
+		if !(*st).store.SetUserRoles(uid, roleIds) {
+			return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 4, "user.AuthRole", "{}", 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	// POST /system/user/export (real XLSX binary export)
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/export"
+		summary: "Export users to XLSX workbook"
+		tag: "User"
+		auth: .RequirePerms(["system:user:export"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let scope = ResolveCallerScope(st, principal)
+		let page = (*st).store.ListUsers("", "", "", 0, scope, db.PageQuery{ pageNum: 1; pageSize: 200 })
+		let wb = try ExportUsersWorkbook(st, page.rows)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 5, "user.Export", "{}", 0, "")
+		try WriteXlsxResponse(ctx, wb, "users.xlsx")
+		.Ok(.())
+	})
+
+	// PUT /system/user/resetPwd
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/resetPwd"
+		summary: "Reset user password"
+		tag: "User"
+		auth: .RequirePerms(["system:user:resetPwd"])
+		bodySchemaJson: USER_RESET_PWD_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let uid = ObjInt(bm, "userId", 0)
+		let pwd = ObjStr(bm, "password", "")
+		let hashed = try (*st).pwPolicy.HashArgon2id(pwd)
+		if !(*st).store.UpdateUserPassword(uid, hashed) {
+			return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 2, "user.ResetPwd", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	// PUT /system/user/changeStatus
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/changeStatus"
+		summary: "Change user active status"
+		tag: "User"
+		auth: .RequirePerms(["system:user:edit"])
+		bodySchemaJson: USER_STATUS_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		try (*st).store.UpdateUserStatus(ObjInt(bm, "userId", 0), ObjStr(bm, "status", "0"))
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 2, "user.ChangeStatus", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	// GET /system/user (roles + posts options for add dialog)
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/"
+		summary: "Get available roles and posts for creating a user"
+		tag: "User"
+		auth: .RequirePerms(["system:user:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let roles = (*st).store.AllRoles()
+		let posts = (*st).store.AllPosts()
+		let roleArr = List[json.JsonValue].WithCapacity(roles.Len())
+		var i: I64 = 0
+		for i < roles.Len() {
+			roleArr.Push(db.RoleToJson(roles[i]))
+			i += 1
+		}
+		let postArr = List[json.JsonValue].WithCapacity(posts.Len())
+		i = 0
+		for i < posts.Len() {
+			postArr.Push(db.PostToJson(posts[i]))
+			i += 1
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("roles", db.JArr(roleArr))
+		out.Set("posts", db.JArr(postArr))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// GET /system/user/:userId
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/:userId"
+		summary: "Get user details by ID"
+		tag: "User"
+		auth: .RequirePerms(["system:user:query"])
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let uid = match ctx.ParamIntStrict("userId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid userId"))
+		}
+		let u = match (*st).store.FindUserById(uid) {
+			.Some(v) => v
+			.None => return .Err(sprout.AppError.NotFound("user not found"))
+		}
+		let scope = ResolveCallerScope(st, principal)
+		if !db.UserVisibleInScope(u, scope) {
+			return .Err(sprout.AppError.Forbidden("user is outside your data scope"))
+		}
+		let dept = (*st).store.FindDeptById(u.deptId)
+		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
+		let allRoles = (*st).store.AllRoles()
+		let allPosts = (*st).store.AllPosts()
+		let roleArr = List[json.JsonValue].WithCapacity(allRoles.Len())
+		var i: I64 = 0
+		for i < allRoles.Len() {
+			roleArr.Push(db.RoleToJson(allRoles[i]))
+			i += 1
+		}
+		let postArr = List[json.JsonValue].WithCapacity(allPosts.Len())
+		i = 0
+		for i < allPosts.Len() {
+			postArr.Push(db.PostToJson(allPosts[i]))
+			i += 1
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("data", db.UserToJson(u, dept, rp.0))
+		out.Set("roles", db.JArr(roleArr))
+		out.Set("posts", db.JArr(postArr))
+		out.Set("roleIds", db.JIntList(u.roleIds))
+		out.Set("postIds", db.JIntList(u.postIds))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// POST /system/user (Mass Assignment protected + RepeatSubmit + DemoMode + OperLog)
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/"
+		summary: "Create a new user"
+		tag: "User"
+		auth: .RequirePerms(["system:user:add"])
+		bodySchemaJson: USER_CREATE_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		try middleware.CheckRepeatSubmit((*st).cacheSvc, ctx, principal, pair.0, (*st).repeatSubmitWindowMs)
+		let bm = pair.1
+		let rawPwd = ObjStr(bm, "password", "123456")
+		let hashed = try (*st).pwPolicy.HashArgon2id(rawPwd)
+		let created = try (*st).store.CreateUser(db.SysUser{
+			userId: 0
+			deptId: ObjInt(bm, "deptId", 100)
+			userName: ObjStr(bm, "userName", "")
+			nickName: ObjStr(bm, "nickName", "")
+			email: ObjStr(bm, "email", "")
+			phonenumber: ObjStr(bm, "phonenumber", "")
+			sex: ObjStr(bm, "sex", "0")
+			password: hashed
+			status: ObjStr(bm, "status", "0")
+			createTime: middleware.FormatTimestampNow()
+			remark: ObjStr(bm, "remark", "")
+			roleIds: ObjIntList(bm, "roleIds")
+			postIds: ObjIntList(bm, "postIds")
+		})
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 1, "user.Create", pair.0, 0, "")
+		OkData(ctx, db.UserToJson(created, (*st).store.FindDeptById(created.deptId), []))
+		.Ok(.())
+	})
+
+	// PUT /system/user
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/"
+		summary: "Update an existing user"
+		tag: "User"
+		auth: .RequirePerms(["system:user:edit"])
+		bodySchemaJson: USER_UPDATE_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let ok = (*st).store.UpdateUser(db.SysUser{
+			userId: ObjInt(bm, "userId", 0)
+			deptId: ObjInt(bm, "deptId", 0)
+			userName: ObjStr(bm, "userName", "")
+			nickName: ObjStr(bm, "nickName", "")
+			email: ObjStr(bm, "email", "")
+			phonenumber: ObjStr(bm, "phonenumber", "")
+			sex: ObjStr(bm, "sex", "")
+			status: ObjStr(bm, "status", "")
+			remark: ObjStr(bm, "remark", "")
+			roleIds: ObjIntList(bm, "roleIds")
+			postIds: ObjIntList(bm, "postIds")
+		})
+		if !ok { return .Err(sprout.AppError.NotFound("user not found")) }
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 2, "user.Update", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	// DELETE /system/user/:userIds
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/:userIds"
+		summary: "Soft-delete users by comma-separated IDs"
+		tag: "User"
+		auth: .RequirePerms(["system:user:remove"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let ids = try ParseIdList(ctx.Param("userIds"))
+		try (*st).store.DeleteUsers(ids)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "用户管理", 3, "user.Delete", "{}", 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m
+}

@@ -1,0 +1,223 @@
+//! Authentication & Session module:
+//! `GET /captchaImage`, `POST /login`, `POST /logout`, `GET /getInfo`, `GET /getRouters`.
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.middleware
+import ruoyi_backend.security
+import sprout
+import std.json
+import std.time
+
+const LOGIN_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"username\",\"password\"],\"additionalProperties\":false,\"properties\":{\"username\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"password\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128},\"code\":{\"type\":\"string\",\"maxLength\":16},\"uuid\":{\"type\":\"string\",\"maxLength\":128}}}"
+
+fun RecordLoginAttempt(st: ^AppState, userName: String, ip: String, status: String, msg: String) {
+	let traceId = match (*st).idGen.Next() {
+		.Ok(id) => id
+		.Err(_) => ""
+	}
+	_ = (*st).store.AddLoginInfor(db.SysLoginInfor{
+		infoId: 0
+		traceId: traceId
+		userName: userName
+		ipaddr: ip
+		loginLocation: "Local"
+		browser: "Browser"
+		os: "Lin"
+		status: status
+		msg: msg
+		loginTime: middleware.FormatTimestampNow()
+	})
+}
+
+/// Registers the RuoYi authentication & session endpoints on `SproutApp`.
+pub fun BuildAuthModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("Auth", "")
+
+	// GET /captchaImage
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/captchaImage"
+		summary: "Generate PNG captcha image"
+		tag: "Auth"
+		auth: .Public
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("captchaEnabled", db.JBool((*st).captchaEnabled))
+		if (*st).captchaEnabled {
+			let cap = try security.GenerateCaptcha((*st).cacheSvc)
+			out.Set("uuid", db.JStr(cap.uuid))
+			out.Set("img", db.JStr(cap.imgBase64))
+		}
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// POST /login (captcha + brute-force lockout + dual-prefix BCrypt->Argon2id upgrade + JWT)
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/login"
+		summary: "Authenticate user and issue JWT token"
+		tag: "Auth"
+		auth: .Public
+		bodySchemaJson: LOGIN_BODY_SCHEMA
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let pair = try ReadBodyObject(ctx)
+		let bodyMap = pair.1
+		let username = ObjStr(bodyMap, "username", "").Trim()
+		let password = ObjStr(bodyMap, "password", "")
+		let code = ObjStr(bodyMap, "code", "")
+		let uuid = ObjStr(bodyMap, "uuid", "")
+		let ip = match ctx.Header("X-Forwarded-For") {
+			.Some(v) => v
+			.None => "127.0.0.1"
+		}
+
+		if !(*st).authSvc.AllowLoginAttempt(ip) {
+			RecordLoginAttempt(st, username, ip, "1", "IP login rate limit exceeded")
+			return .Err(sprout.AppError.RateLimited("too many login attempts from this IP"))
+		}
+
+		if (*st).captchaEnabled {
+			match security.VerifyAndConsumeCaptcha((*st).cacheSvc, uuid, code) {
+				.Ok(_) => {}
+				.Err(e) => {
+					RecordLoginAttempt(st, username, ip, "1", e.message)
+					return .Err(e)
+				}
+			}
+		}
+
+		if (*st).authSvc.IsAccountLocked(username) {
+			RecordLoginAttempt(st, username, ip, "1", "account locked due to repeated failures")
+			return .Err(sprout.AppError.WithStatus(.Forbidden, 423, "密码输入错误次数过多，账号已锁定 10 分钟"))
+		}
+
+		let userOpt = (*st).store.FindUserByName(username)
+		let u = match userOpt {
+			.Some(found) => found
+			.None => {
+				_ = (*st).authSvc.RecordLoginFailure(username)
+				RecordLoginAttempt(st, username, ip, "1", "invalid username or password")
+				return .Err(sprout.AppError.Unauthorized("用户不存在/密码错误"))
+			}
+		}
+
+		if u.status != "0" {
+			RecordLoginAttempt(st, username, ip, "1", "account disabled")
+			return .Err(sprout.AppError.Forbidden("对不起，您的账号已被停用"))
+		}
+
+		let verify = security.VerifyDualPrefix(password, u.password)
+		if !verify.valid {
+			let fails = (*st).authSvc.RecordLoginFailure(username)
+			RecordLoginAttempt(st, username, ip, "1", "password mismatch (" + fails.ToString() + ")")
+			return .Err(sprout.AppError.Unauthorized("用户不存在/密码错误"))
+		}
+
+		// Transparent BCrypt ($2a$/$2b$) -> Argon2id ($argon2id$) migration on successful login!
+		if verify.needsUpgrade {
+			let upgraded = try (*st).pwPolicy.HashArgon2id(password)
+			_ = (*st).store.UpdateUserPassword(u.userId, upgraded)
+		}
+
+		(*st).authSvc.ClearLoginFailures(username)
+		let issued = try (*st).authSvc.IssueToken(u)
+		let nowStr = middleware.FormatTimestampNow()
+		(*st).store.UpdateUserLoginMeta(u.userId, ip, nowStr)
+
+		let deptName = match (*st).store.FindDeptById(u.deptId) {
+			.Some(d) => d.deptName
+			.None => ""
+		}
+		(*st).store.PutOnlineUser(db.OnlineUser{
+			tokenId: issued.jti
+			userId: u.userId
+			userName: u.userName
+			deptName: deptName
+			ipaddr: ip
+			loginLocation: "Local"
+			browser: "Browser"
+			os: "Lin"
+			loginTime: time.SystemTime.Now().UnixMillis()
+		})
+		RecordLoginAttempt(st, username, ip, "0", "登录成功")
+
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("token", db.JStr(issued.token))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// POST /logout (revokes current JWT jti in blacklist cache)
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/logout"
+		summary: "Logout and revoke JWT session"
+		tag: "Auth"
+		auth: .Public
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		if let .Some(pair) = (*st).authSvc.VerifyRequestToken(ctx) {
+			try (*st).authSvc.RevokeJti(pair.1)
+		}
+		OkMsg(ctx, "退出成功")
+		.Ok(.())
+	})
+
+	// GET /getInfo
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/getInfo"
+		summary: "Get current authenticated user info, roles, and permissions"
+		tag: "Auth"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let uid = ResolveCallerUserId(st, principal)
+		let u = match (*st).store.FindUserById(uid) {
+			.Some(user) => user
+			.None => return .Err(sprout.AppError.Unauthorized("user session not found"))
+		}
+		let dept = (*st).store.FindDeptById(u.deptId)
+		let rp = (*st).store.GetUserRolesAndPerms(u.userId)
+		let roleKeys: List[String] = []
+		var i: I64 = 0
+		for i < rp.0.Len() {
+			roleKeys.Push(rp.0[i].roleKey)
+			i += 1
+		}
+		let out: Map[String, json.JsonValue] = [:]
+		out.Set("code", db.JInt(200))
+		out.Set("msg", db.JStr("操作成功"))
+		out.Set("user", db.UserToJson(u, dept, rp.0))
+		out.Set("roles", db.JStrList(roleKeys))
+		out.Set("permissions", db.JStrList(rp.1))
+		ctx.Json(200, db.JObj(out))
+		.Ok(.())
+	})
+
+	// GET /getRouters
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/getRouters"
+		summary: "Get dynamic menu routers for current user"
+		tag: "Auth"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let uid = ResolveCallerUserId(st, principal)
+		let menus = (*st).store.GetMenusForUser(uid)
+		let routers = db.BuildRoutersJson(menus, 0, 0)
+		OkData(ctx, db.JArr(routers))
+		.Ok(.())
+	})
+
+	m
+}

@@ -1,0 +1,54 @@
+//! Optional `KvStore` snapshot persistence adapter wrapping `MemoryStore` + `lin-community/kv`.
+//!
+//! Provides durable single-file key-value snapshot persistence with zero FFI dependencies.
+
+import kv
+import sprout
+
+const SNAPSHOT_KEY: String = "ruoyi:snapshot:v1"
+
+/// Persistence adapter binding a `MemoryStore` to a pure-Lin `kv.Kv` log-structured file.
+pub struct KvStore {
+	pub store: MemoryStore
+	engine: kv.Kv
+}
+
+def KvStore {
+	/// Opens or creates a `kv.Kv` snapshot file and wraps `store`.
+	pub fun Open(path: String, store: MemoryStore) -> KvStore ! sprout.AppError {
+		let engine = match kv.Open(path) {
+			.Ok(k) => k
+			.Err(e) => return .Err(sprout.AppError.Internal("failed to open kv store: " + e.ToString()))
+		}
+		.Ok(KvStore{ store: store; engine: engine })
+	}
+
+	/// Persists the current store snapshot JSON into the KV file and flushes via `Sync()`.
+	pub fun SaveSnapshot(self) -> Unit ! sprout.AppError {
+		let payload = self.store.SnapshotSummaryJson()
+		match self.engine.PutString(SNAPSHOT_KEY, payload) {
+			.Ok(_) => {}
+			.Err(e) => return .Err(sprout.AppError.Internal("kv snapshot write failed: " + e.ToString()))
+		}
+		match self.engine.Sync() {
+			.Ok(_) => .Ok(.())
+			.Err(e) => .Err(sprout.AppError.Internal("kv snapshot sync failed: " + e.ToString()))
+		}
+	}
+
+	/// Loads the latest persisted snapshot JSON string if present.
+	pub fun LoadSnapshot(self) -> ?String ! sprout.AppError {
+		match self.engine.Get(SNAPSHOT_KEY) {
+			.Ok(optBytes) => match optBytes {
+				.Some(bs) => .Ok(.Some(String.FromBytes(bs.AsSlice())))
+				.None => .Ok(.None)
+			}
+			.Err(e) => .Err(sprout.AppError.Internal("kv snapshot read failed: " + e.ToString()))
+		}
+	}
+
+	/// Closes the underlying `kv.Kv` handle cleanly.
+	pub fun Close(self) {
+		self.engine.Close()
+	}
+}

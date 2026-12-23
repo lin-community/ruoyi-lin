@@ -1,0 +1,300 @@
+//! System Organization modules: Department (`/system/dept/*`) and Post (`/system/post/*`).
+
+import grove.web
+import ruoyi_backend.db
+import ruoyi_backend.middleware
+import sprout
+import std.json
+
+const DEPT_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"deptName\"],\"additionalProperties\":false,\"properties\":{\"deptId\":{\"type\":\"integer\"},\"parentId\":{\"type\":\"integer\"},\"deptName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":30},\"orderNum\":{\"type\":\"integer\"},\"leader\":{\"type\":\"string\",\"maxLength\":30},\"phone\":{\"type\":\"string\",\"maxLength\":20},\"email\":{\"type\":\"string\",\"maxLength\":50},\"status\":{\"type\":\"string\",\"maxLength\":2}}}"
+
+const POST_BODY_SCHEMA: String = "{\"type\":\"object\",\"required\":[\"postCode\",\"postName\"],\"additionalProperties\":false,\"properties\":{\"postId\":{\"type\":\"integer\"},\"postCode\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64},\"postName\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":50},\"postSort\":{\"type\":\"integer\"},\"status\":{\"type\":\"string\",\"maxLength\":2},\"remark\":{\"type\":\"string\",\"maxLength\":500}}}"
+
+/// Builds `/system/dept/*` routes.
+pub fun BuildDeptModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("SystemDept", "/system/dept")
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/list"
+		summary: "List departments"
+		tag: "Dept"
+		auth: .RequirePerms(["system:dept:list"])
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let scope = ResolveCallerScope(st, principal)
+		let depts = (*st).store.ListDepts(ctx.QueryOr("deptName", ""), ctx.QueryOr("status", ""), scope)
+		let arr = List[json.JsonValue].WithCapacity(depts.Len())
+		var i: I64 = 0
+		for i < depts.Len() {
+			arr.Push(db.DeptToJson(depts[i]))
+			i += 1
+		}
+		OkData(ctx, db.JArr(arr))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/list/exclude/:deptId"
+		summary: "List departments excluding subtree"
+		tag: "Dept"
+		auth: .RequirePerms(["system:dept:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let id = match ctx.ParamIntStrict("deptId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid deptId"))
+		}
+		let depts = (*st).store.ListDeptsExclude(id)
+		let arr = List[json.JsonValue].WithCapacity(depts.Len())
+		var i: I64 = 0
+		for i < depts.Len() {
+			arr.Push(db.DeptToJson(depts[i]))
+			i += 1
+		}
+		OkData(ctx, db.JArr(arr))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/:deptId"
+		summary: "Get department by ID"
+		tag: "Dept"
+		auth: .RequirePerms(["system:dept:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let id = match ctx.ParamIntStrict("deptId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid deptId"))
+		}
+		match (*st).store.FindDeptById(id) {
+			.Some(d) => {
+				OkData(ctx, db.DeptToJson(d))
+				.Ok(.())
+			}
+			.None => .Err(sprout.AppError.NotFound("department not found"))
+		}
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/"
+		summary: "Create department"
+		tag: "Dept"
+		auth: .RequirePerms(["system:dept:add"])
+		bodySchemaJson: DEPT_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let created = (*st).store.CreateDept(db.SysDept{
+			deptId: 0
+			parentId: ObjInt(bm, "parentId", 100)
+			ancestors: ""
+			deptName: ObjStr(bm, "deptName", "")
+			orderNum: ObjInt(bm, "orderNum", 0)
+			leader: ObjStr(bm, "leader", "")
+			phone: ObjStr(bm, "phone", "")
+			email: ObjStr(bm, "email", "")
+			status: ObjStr(bm, "status", "0")
+			createTime: middleware.FormatTimestampNow()
+		})
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "部门管理", 1, "dept.Create", pair.0, 0, "")
+		OkData(ctx, db.DeptToJson(created))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/"
+		summary: "Update department"
+		tag: "Dept"
+		auth: .RequirePerms(["system:dept:edit"])
+		bodySchemaJson: DEPT_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let ok = (*st).store.UpdateDept(db.SysDept{
+			deptId: ObjInt(bm, "deptId", 0)
+			parentId: ObjInt(bm, "parentId", 0)
+			ancestors: ""
+			deptName: ObjStr(bm, "deptName", "")
+			orderNum: ObjInt(bm, "orderNum", 0)
+			leader: ObjStr(bm, "leader", "")
+			phone: ObjStr(bm, "phone", "")
+			email: ObjStr(bm, "email", "")
+			status: ObjStr(bm, "status", "0")
+		})
+		if !ok { return .Err(sprout.AppError.NotFound("department not found")) }
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "部门管理", 2, "dept.Update", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/:deptId"
+		summary: "Delete department"
+		tag: "Dept"
+		auth: .RequirePerms(["system:dept:remove"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let id = match ctx.ParamIntStrict("deptId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid deptId"))
+		}
+		try (*st).store.DeleteDept(id)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "部门管理", 3, "dept.Delete", "{}", 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m
+}
+
+/// Builds `/system/post/*` routes.
+pub fun BuildPostModule(st: ^AppState) -> sprout.SproutModule {
+	var m = sprout.SproutModule.New("SystemPost", "/system/post")
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/list"
+		summary: "List posts paginated"
+		tag: "Post"
+		auth: .RequirePerms(["system:post:list"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let pq = ParsePageQuery(ctx)
+		let page = (*st).store.ListPosts(ctx.QueryOr("postCode", ""), ctx.QueryOr("postName", ""), ctx.QueryOr("status", ""), pq)
+		let arr = List[json.JsonValue].WithCapacity(page.rows.Len())
+		var i: I64 = 0
+		for i < page.rows.Len() {
+			arr.Push(db.PostToJson(page.rows[i]))
+			i += 1
+		}
+		OkTable(ctx, arr, page.total)
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/optionselect"
+		summary: "Get all posts for select dropdown"
+		tag: "Post"
+		auth: .Authenticated
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let all = (*st).store.AllPosts()
+		let arr = List[json.JsonValue].WithCapacity(all.Len())
+		var i: I64 = 0
+		for i < all.Len() {
+			arr.Push(db.PostToJson(all[i]))
+			i += 1
+		}
+		OkData(ctx, db.JArr(arr))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "GET"
+		path: "/:postId"
+		summary: "Get post by ID"
+		tag: "Post"
+		auth: .RequirePerms(["system:post:query"])
+	}, (ctx: ^web.Context, _: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		let id = match ctx.ParamIntStrict("postId") {
+			.Ok(v) => v
+			.Err(_) => return .Err(sprout.AppError.ValidationFailed("invalid postId"))
+		}
+		match (*st).store.FindPostById(id) {
+			.Some(p) => {
+				OkData(ctx, db.PostToJson(p))
+				.Ok(.())
+			}
+			.None => .Err(sprout.AppError.NotFound("post not found"))
+		}
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "POST"
+		path: "/"
+		summary: "Create post"
+		tag: "Post"
+		auth: .RequirePerms(["system:post:add"])
+		bodySchemaJson: POST_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let created = (*st).store.CreatePost(db.SysPost{
+			postId: 0
+			postCode: ObjStr(bm, "postCode", "")
+			postName: ObjStr(bm, "postName", "")
+			postSort: ObjInt(bm, "postSort", 0)
+			status: ObjStr(bm, "status", "0")
+			createTime: middleware.FormatTimestampNow()
+			remark: ObjStr(bm, "remark", "")
+		})
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "岗位管理", 1, "post.Create", pair.0, 0, "")
+		OkData(ctx, db.PostToJson(created))
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "PUT"
+		path: "/"
+		summary: "Update post"
+		tag: "Post"
+		auth: .RequirePerms(["system:post:edit"])
+		bodySchemaJson: POST_BODY_SCHEMA
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let pair = try ReadBodyObject(ctx)
+		let bm = pair.1
+		let ok = (*st).store.UpdatePost(db.SysPost{
+			postId: ObjInt(bm, "postId", 0)
+			postCode: ObjStr(bm, "postCode", "")
+			postName: ObjStr(bm, "postName", "")
+			postSort: ObjInt(bm, "postSort", 0)
+			status: ObjStr(bm, "status", "0")
+			remark: ObjStr(bm, "remark", "")
+		})
+		if !ok { return .Err(sprout.AppError.NotFound("post not found")) }
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "岗位管理", 2, "post.Update", pair.0, 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m.AddRoute(sprout.RouteSpec{
+		method: "DELETE"
+		path: "/:postIds"
+		summary: "Delete posts by IDs"
+		tag: "Post"
+		auth: .RequirePerms(["system:post:remove"])
+		audit: true
+	}, (ctx: ^web.Context, principal: ?sprout.Principal) => {
+		(*st).metrics.RecordRequest()
+		try middleware.CheckDemoMode((*st).demoMode)
+		let ids = try ParseIdList(ctx.Param("postIds"))
+		(*st).store.DeletePosts(ids)
+		middleware.RecordOperLog((*st).store, (*st).idGen, ctx, principal, "岗位管理", 3, "post.Delete", "{}", 0, "")
+		OkMsg(ctx, "操作成功")
+		.Ok(.())
+	})
+
+	m
+}

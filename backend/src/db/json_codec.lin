@@ -1,0 +1,373 @@
+//! JSON codecs for RuoYi-Vue v3.9.2 domain models and response envelopes.
+//!
+//! Password hashes are NEVER serialized in user responses.
+
+import std.json
+
+pub fun JStr(s: String) -> json.JsonValue {
+	json.JsonValue.Str(s)
+}
+
+pub fun JInt(v: I64) -> json.JsonValue {
+	json.JsonValue.Int(v)
+}
+
+pub fun JFloat(v: F64) -> json.JsonValue {
+	json.JsonValue.Float(v)
+}
+
+pub fun JBool(v: Bool) -> json.JsonValue {
+	json.JsonValue.Bool(v)
+}
+
+pub fun JObj(m: Map[String, json.JsonValue]) -> json.JsonValue {
+	json.JsonValue.Obj(m)
+}
+
+pub fun JArr(items: List[json.JsonValue]) -> json.JsonValue {
+	json.JsonValue.Arr(items)
+}
+
+pub fun JIntList(items: List[I64]) -> json.JsonValue {
+	let out = List[json.JsonValue].WithCapacity(items.Len())
+	var i: I64 = 0
+	for i < items.Len() {
+		out.Push(JInt(items[i]))
+		i += 1
+	}
+	JArr(out)
+}
+
+pub fun JStrList(items: List[String]) -> json.JsonValue {
+	let out = List[json.JsonValue].WithCapacity(items.Len())
+	var i: I64 = 0
+	for i < items.Len() {
+		out.Push(JStr(items[i]))
+		i += 1
+	}
+	JArr(out)
+}
+
+pub fun DeptToJson(d: SysDept) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("deptId", JInt(d.deptId))
+	m.Set("parentId", JInt(d.parentId))
+	m.Set("ancestors", JStr(d.ancestors))
+	m.Set("deptName", JStr(d.deptName))
+	m.Set("orderNum", JInt(d.orderNum))
+	m.Set("leader", JStr(d.leader))
+	m.Set("phone", JStr(d.phone))
+	m.Set("email", JStr(d.email))
+	m.Set("status", JStr(d.status))
+	m.Set("delFlag", JStr(d.delFlag))
+	m.Set("createBy", JStr(d.createBy))
+	m.Set("createTime", JStr(d.createTime))
+	JObj(m)
+}
+
+pub fun UserToJson(u: SysUser, dept: ?SysDept, roles: List[SysRole]) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("userId", JInt(u.userId))
+	m.Set("deptId", JInt(u.deptId))
+	m.Set("userName", JStr(u.userName))
+	m.Set("nickName", JStr(u.nickName))
+	m.Set("userType", JStr(u.userType))
+	m.Set("email", JStr(u.email))
+	m.Set("phonenumber", JStr(u.phonenumber))
+	m.Set("sex", JStr(u.sex))
+	m.Set("avatar", JStr(u.avatar))
+	m.Set("status", JStr(u.status))
+	m.Set("delFlag", JStr(u.delFlag))
+	m.Set("loginIp", JStr(u.loginIp))
+	m.Set("loginDate", JStr(u.loginDate))
+	m.Set("createBy", JStr(u.createBy))
+	m.Set("createTime", JStr(u.createTime))
+	m.Set("remark", JStr(u.remark))
+	m.Set("admin", JBool(u.userId == 1))
+	m.Set("roleIds", JIntList(u.roleIds))
+	m.Set("postIds", JIntList(u.postIds))
+	if let .Some(d) = dept {
+		m.Set("dept", DeptToJson(d))
+	} else {
+		m.Set("dept", json.JsonValue.Null)
+	}
+	let roleArr = List[json.JsonValue].WithCapacity(roles.Len())
+	var i: I64 = 0
+	for i < roles.Len() {
+		roleArr.Push(RoleToJson(roles[i]))
+		i += 1
+	}
+	m.Set("roles", JArr(roleArr))
+	JObj(m)
+}
+
+pub fun PostToJson(p: SysPost) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("postId", JInt(p.postId))
+	m.Set("postCode", JStr(p.postCode))
+	m.Set("postName", JStr(p.postName))
+	m.Set("postSort", JInt(p.postSort))
+	m.Set("status", JStr(p.status))
+	m.Set("createBy", JStr(p.createBy))
+	m.Set("createTime", JStr(p.createTime))
+	m.Set("remark", JStr(p.remark))
+	JObj(m)
+}
+
+pub fun RoleToJson(r: SysRole) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("roleId", JInt(r.roleId))
+	m.Set("roleName", JStr(r.roleName))
+	m.Set("roleKey", JStr(r.roleKey))
+	m.Set("roleSort", JInt(r.roleSort))
+	m.Set("dataScope", JStr(r.dataScope))
+	m.Set("menuCheckStrictly", JBool(r.menuCheckStrictly))
+	m.Set("deptCheckStrictly", JBool(r.deptCheckStrictly))
+	m.Set("status", JStr(r.status))
+	m.Set("delFlag", JStr(r.delFlag))
+	m.Set("createBy", JStr(r.createBy))
+	m.Set("createTime", JStr(r.createTime))
+	m.Set("remark", JStr(r.remark))
+	m.Set("admin", JBool(r.roleId == 1))
+	m.Set("menuIds", JIntList(r.menuIds))
+	m.Set("deptIds", JIntList(r.deptIds))
+	JObj(m)
+}
+
+pub fun MenuToJson(mn: SysMenu) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("menuId", JInt(mn.menuId))
+	m.Set("menuName", JStr(mn.menuName))
+	m.Set("parentId", JInt(mn.parentId))
+	m.Set("orderNum", JInt(mn.orderNum))
+	m.Set("path", JStr(mn.path))
+	m.Set("component", JStr(mn.component))
+	m.Set("query", JStr(mn.query))
+	m.Set("routeName", JStr(mn.routeName))
+	m.Set("isFrame", JStr(mn.isFrame))
+	m.Set("isCache", JStr(mn.isCache))
+	m.Set("menuType", JStr(mn.menuType))
+	m.Set("visible", JStr(mn.visible))
+	m.Set("status", JStr(mn.status))
+	m.Set("perms", JStr(mn.perms))
+	m.Set("icon", JStr(mn.icon))
+	m.Set("createBy", JStr(mn.createBy))
+	m.Set("createTime", JStr(mn.createTime))
+	m.Set("remark", JStr(mn.remark))
+	JObj(m)
+}
+
+pub fun DictTypeToJson(dt: SysDictType) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("dictId", JInt(dt.dictId))
+	m.Set("dictName", JStr(dt.dictName))
+	m.Set("dictType", JStr(dt.dictType))
+	m.Set("status", JStr(dt.status))
+	m.Set("createBy", JStr(dt.createBy))
+	m.Set("createTime", JStr(dt.createTime))
+	m.Set("remark", JStr(dt.remark))
+	JObj(m)
+}
+
+pub fun DictDataToJson(dd: SysDictData) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("dictCode", JInt(dd.dictCode))
+	m.Set("dictSort", JInt(dd.dictSort))
+	m.Set("dictLabel", JStr(dd.dictLabel))
+	m.Set("dictValue", JStr(dd.dictValue))
+	m.Set("dictType", JStr(dd.dictType))
+	m.Set("cssClass", JStr(dd.cssClass))
+	m.Set("listClass", JStr(dd.listClass))
+	m.Set("isDefault", JStr(dd.isDefault))
+	m.Set("status", JStr(dd.status))
+	m.Set("createBy", JStr(dd.createBy))
+	m.Set("createTime", JStr(dd.createTime))
+	m.Set("remark", JStr(dd.remark))
+	JObj(m)
+}
+
+pub fun ConfigToJson(c: SysConfig) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("configId", JInt(c.configId))
+	m.Set("configName", JStr(c.configName))
+	m.Set("configKey", JStr(c.configKey))
+	m.Set("configValue", JStr(c.configValue))
+	m.Set("configType", JStr(c.configType))
+	m.Set("createBy", JStr(c.createBy))
+	m.Set("createTime", JStr(c.createTime))
+	m.Set("remark", JStr(c.remark))
+	JObj(m)
+}
+
+pub fun NoticeToJson(n: SysNotice) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("noticeId", JInt(n.noticeId))
+	m.Set("noticeTitle", JStr(n.noticeTitle))
+	m.Set("noticeType", JStr(n.noticeType))
+	m.Set("noticeContent", JStr(n.noticeContent))
+	m.Set("status", JStr(n.status))
+	m.Set("createBy", JStr(n.createBy))
+	m.Set("createTime", JStr(n.createTime))
+	m.Set("remark", JStr(n.remark))
+	JObj(m)
+}
+
+pub fun OperLogToJson(o: SysOperLog) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("operId", JInt(o.operId))
+	m.Set("traceId", JStr(o.traceId))
+	m.Set("title", JStr(o.title))
+	m.Set("businessType", JInt(o.businessType))
+	m.Set("method", JStr(o.method))
+	m.Set("requestMethod", JStr(o.requestMethod))
+	m.Set("operatorType", JInt(o.operatorType))
+	m.Set("operName", JStr(o.operName))
+	m.Set("deptName", JStr(o.deptName))
+	m.Set("operUrl", JStr(o.operUrl))
+	m.Set("operIp", JStr(o.operIp))
+	m.Set("operLocation", JStr(o.operLocation))
+	m.Set("operParam", JStr(o.operParam))
+	m.Set("jsonResult", JStr(o.jsonResult))
+	m.Set("status", JInt(o.status))
+	m.Set("errorMsg", JStr(o.errorMsg))
+	m.Set("operTime", JStr(o.operTime))
+	m.Set("costTime", JInt(o.costTime))
+	JObj(m)
+}
+
+pub fun LoginInforToJson(l: SysLoginInfor) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("infoId", JInt(l.infoId))
+	m.Set("traceId", JStr(l.traceId))
+	m.Set("userName", JStr(l.userName))
+	m.Set("ipaddr", JStr(l.ipaddr))
+	m.Set("loginLocation", JStr(l.loginLocation))
+	m.Set("browser", JStr(l.browser))
+	m.Set("os", JStr(l.os))
+	m.Set("status", JStr(l.status))
+	m.Set("msg", JStr(l.msg))
+	m.Set("loginTime", JStr(l.loginTime))
+	JObj(m)
+}
+
+pub fun OnlineUserToJson(o: OnlineUser) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("tokenId", JStr(o.tokenId))
+	m.Set("userName", JStr(o.userName))
+	m.Set("deptName", JStr(o.deptName))
+	m.Set("ipaddr", JStr(o.ipaddr))
+	m.Set("loginLocation", JStr(o.loginLocation))
+	m.Set("browser", JStr(o.browser))
+	m.Set("os", JStr(o.os))
+	m.Set("loginTime", JInt(o.loginTime))
+	JObj(m)
+}
+
+pub fun JobToJson(j: SysJob) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("jobId", JInt(j.jobId))
+	m.Set("jobName", JStr(j.jobName))
+	m.Set("jobGroup", JStr(j.jobGroup))
+	m.Set("invokeTarget", JStr(j.invokeTarget))
+	m.Set("cronExpression", JStr(j.cronExpression))
+	m.Set("misfirePolicy", JStr(j.misfirePolicy))
+	m.Set("concurrent", JStr(j.concurrent))
+	m.Set("status", JStr(j.status))
+	m.Set("createBy", JStr(j.createBy))
+	m.Set("createTime", JStr(j.createTime))
+	m.Set("remark", JStr(j.remark))
+	JObj(m)
+}
+
+pub fun JobLogToJson(l: SysJobLog) -> json.JsonValue {
+	let m: Map[String, json.JsonValue] = [:]
+	m.Set("jobLogId", JInt(l.jobLogId))
+	m.Set("runId", JStr(l.runId))
+	m.Set("jobName", JStr(l.jobName))
+	m.Set("jobGroup", JStr(l.jobGroup))
+	m.Set("invokeTarget", JStr(l.invokeTarget))
+	m.Set("jobMessage", JStr(l.jobMessage))
+	m.Set("status", JStr(l.status))
+	m.Set("exceptionInfo", JStr(l.exceptionInfo))
+	m.Set("createTime", JStr(l.createTime))
+	JObj(m)
+}
+
+/// Builds a RuoYi-Vue `treeselect` node (`{ id, label, children }`) recursively with bounded depth.
+pub fun BuildDeptTreeNodes(depts: List[SysDept], parentId: I64, depth: I64) -> List[json.JsonValue] {
+	let out: List[json.JsonValue] = []
+	if depth > 16 { return out }
+	var i: I64 = 0
+	for i < depts.Len() {
+		let d = depts[i]
+		if d.delFlag == "0" && d.parentId == parentId {
+			let node: Map[String, json.JsonValue] = [:]
+			node.Set("id", JInt(d.deptId))
+			node.Set("label", JStr(d.deptName))
+			let children = BuildDeptTreeNodes(depts, d.deptId, depth + 1)
+			if children.Len() > 0 {
+				node.Set("children", JArr(children))
+			}
+			out.Push(JObj(node))
+		}
+		i += 1
+	}
+	out
+}
+
+/// Builds a RuoYi-Vue menu `treeselect` node (`{ id, label, children }`) recursively.
+pub fun BuildMenuTreeNodes(menus: List[SysMenu], parentId: I64, depth: I64) -> List[json.JsonValue] {
+	let out: List[json.JsonValue] = []
+	if depth > 16 { return out }
+	var i: I64 = 0
+	for i < menus.Len() {
+		let mn = menus[i]
+		if mn.parentId == parentId {
+			let node: Map[String, json.JsonValue] = [:]
+			node.Set("id", JInt(mn.menuId))
+			node.Set("label", JStr(mn.menuName))
+			let children = BuildMenuTreeNodes(menus, mn.menuId, depth + 1)
+			if children.Len() > 0 {
+				node.Set("children", JArr(children))
+			}
+			out.Push(JObj(node))
+		}
+		i += 1
+	}
+	out
+}
+
+/// Builds RuoYi-Vue `GET /getRouters` dynamic Vue Router tree from `M` (directory) and `C` (menu) entries.
+pub fun BuildRoutersJson(menus: List[SysMenu], parentId: I64, depth: I64) -> List[json.JsonValue] {
+	let out: List[json.JsonValue] = []
+	if depth > 16 { return out }
+	var i: I64 = 0
+	for i < menus.Len() {
+		let mn = menus[i]
+		if mn.parentId == parentId && (mn.menuType == "M" || mn.menuType == "C") && mn.status == "0" {
+			let node: Map[String, json.JsonValue] = [:]
+			let rName = if mn.routeName.Len() > 0 { mn.routeName } else { mn.path }
+			node.Set("name", JStr(rName))
+			let rPath = if parentId == 0 && !mn.path.StartsWith("/") { "/" + mn.path } else { mn.path }
+			node.Set("path", JStr(rPath))
+			node.Set("hidden", JBool(mn.visible == "1"))
+			let comp = if mn.component.Len() > 0 { mn.component } else { "Layout" }
+			node.Set("component", JStr(comp))
+			let meta: Map[String, json.JsonValue] = [:]
+			meta.Set("title", JStr(mn.menuName))
+			meta.Set("icon", JStr(mn.icon))
+			meta.Set("noCache", JBool(mn.isCache == "1"))
+			meta.Set("link", json.JsonValue.Null)
+			node.Set("meta", JObj(meta))
+			let children = BuildRoutersJson(menus, mn.menuId, depth + 1)
+			if children.Len() > 0 {
+				node.Set("alwaysShow", JBool(true))
+				node.Set("redirect", JStr("noRedirect"))
+				node.Set("children", JArr(children))
+			}
+			out.Push(JObj(node))
+		}
+		i += 1
+	}
+	out
+}

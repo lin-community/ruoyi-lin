@@ -1,0 +1,57 @@
+//! Top-level RuoYi-Lin `SproutApp` router assembly across all 14 modules,
+//! OpenAPI 3.1.0 metadata, static SPA hosting, and LIFO graceful shutdown hooks.
+
+import grove.web
+import sprout
+import std.fs
+
+/// Builds and validates the complete `SproutApp` instance with Fail-Closed security gates.
+///
+/// Registers all 14 RuoYi-Vue v3.9.2 modules, JWT authenticator, OpenAPI 3.1.0 docs
+/// (`/openapi.json` & `/docs`), optional `MountStaticSpa`, and LIFO shutdown hooks.
+pub fun BuildRuoyiApp(st: ^AppState, bootOpts: sprout.BootSecurityOptions, staticDir: String) -> sprout.SproutApp ! sprout.AppError {
+	var app = sprout.SproutApp.New(bootOpts, .RuoYi)
+	app.SetOpenApiMeta("RuoYi-Lin Enterprise RBAC API", "0.1.0")
+	app.SetAuthenticator((ctx: ^web.Context) => { (*st).authSvc.Authenticate(ctx) })
+
+	// Mount all 14 RuoYi-Vue v3.9.2 modules + Auth + Common
+	try app.MountModule(BuildAuthModule(st))
+	try app.MountModule(BuildUserModule(st))
+	try app.MountModule(BuildDeptModule(st))
+	try app.MountModule(BuildPostModule(st))
+	try app.MountModule(BuildMenuModule(st))
+	try app.MountModule(BuildRoleModule(st))
+	try app.MountModule(BuildDictModule(st))
+	try app.MountModule(BuildConfigModule(st))
+	try app.MountModule(BuildNoticeModule(st))
+	try app.MountModule(BuildMonitorOpsModule(st))
+	try app.MountModule(BuildMonitorSysModule(st))
+	try app.MountModule(BuildCommonModule(st))
+
+	// Mount static Vue 3 SPA bundle when built (`frontend/dist/index.html`)
+	if staticDir.Len() > 0 {
+		match fs.Lstat(staticDir) {
+			.Ok(meta) => {
+				if meta.isDir {
+					try app.MountStaticSpa("/", staticDir, "index.html")
+				}
+			}
+			.Err(_) => {}
+		}
+	}
+
+	// Register LIFO shutdown hooks (last registered executes first on Close: cron -> kv/cache -> log)
+	app.AddShutdownHook("logger-flush", () => { (*st).logger.Info("ruoyi-lin shutdown complete") })
+	app.AddShutdownHook("store-and-cache-close", () => {
+		if let .Some(kvs) = (*st).kvStore {
+			_ = kvs.SaveSnapshot()
+			kvs.Close()
+		}
+		(*st).cacheSvc.Close()
+	})
+	app.AddShutdownHook("cron-stop", () => { (*st).jobReg.Stop() })
+
+	// Fail-Closed security check + JSON Schema precompile + frozen OpenAPI 3.1.0
+	try app.Build()
+	.Ok(app)
+}
