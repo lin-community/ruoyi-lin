@@ -1,16 +1,19 @@
-//! Pure-Lin image captcha generator using `grove.img` (zero external font downloads).
+//! Pure-Lin image captcha generator using `draw2d` and `image` (zero external font downloads).
 //!
-//! Renders an arithmetic or 4-character alphanumeric challenge onto a gradient PNG canvas
+//! Renders a 4-character alphanumeric challenge onto a gradient PNG canvas
 //! with anti-aliased noise lines and stores the single-use answer in `CacheService` under
 //! a 256-bit CSPRNG `SecureToken256` token key.
 
-import grove.img
+import draw2d
+import image
 import web_kit
 import std.encoding
 import std.rand
 
 const CAPTCHA_PREFIX: String = "captcha_codes:"
 const CAPTCHA_TTL_MS: I64 = 120_000
+const CAPTCHA_WIDTH: I64 = 128
+const CAPTCHA_HEIGHT: I64 = 42
 const CAPTCHA_ALPHABET: Slice[U8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 /// Generated captcha challenge payload returned by `GET /captchaImage`.
@@ -20,7 +23,41 @@ pub struct CaptchaImage {
 	pub answer: String
 }
 
-/// Generates a 4-character captcha PNG image using `grove.img` and stores the answer single-use.
+fun LerpChannel(c0: I64, c1: I64, idx: I64, span: I64) -> I64 {
+	if span <= 0 { return c0 }
+	c0 + (c1 - c0) * idx / span
+}
+
+fun FillLinearGradient(var canvas: draw2d.CanvasRgba, x: I64, y: I64, w: I64, h: I64, c0: U32, c1: U32, horizontal: Bool) {
+	if w <= 0 || h <= 0 { return }
+	let r0 = draw2d.RgbaToR(c0) as I64
+	let g0 = draw2d.RgbaToG(c0) as I64
+	let b0 = draw2d.RgbaToB(c0) as I64
+	let a0 = draw2d.RgbaToA(c0) as I64
+	let r1 = draw2d.RgbaToR(c1) as I64
+	let g1 = draw2d.RgbaToG(c1) as I64
+	let b1 = draw2d.RgbaToB(c1) as I64
+	let a1 = draw2d.RgbaToA(c1) as I64
+	if horizontal {
+		let span = w - 1
+		var dx: I64 = 0
+		for dx < w {
+			let col = draw2d.Rgba(LerpChannel(r0, r1, dx, span), LerpChannel(g0, g1, dx, span), LerpChannel(b0, b1, dx, span), LerpChannel(a0, a1, dx, span))
+			canvas.VLine(x + dx, y, h, col)
+			dx += 1
+		}
+	} else {
+		let span = h - 1
+		var dy: I64 = 0
+		for dy < h {
+			let col = draw2d.Rgba(LerpChannel(r0, r1, dy, span), LerpChannel(g0, g1, dy, span), LerpChannel(b0, b1, dy, span), LerpChannel(a0, a1, dy, span))
+			canvas.HLine(x, y + dy, w, col)
+			dy += 1
+		}
+	}
+}
+
+/// Generates a 4-character captcha PNG image using `draw2d` + `image` and stores the answer single-use.
 pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! web_kit.AppError {
 	let uuid = try web_kit.SecureToken256()
 	let rnd = match rand.RandomBytes(16) {
@@ -37,11 +74,8 @@ pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! web_kit.AppError {
 	}
 	let code = sb.Build()
 
-	var canvas = match img.Canvas.New(128, 42, img.Color.Rgb(248u8, 250u8, 252u8)) {
-		.Ok(c) => c
-		.Err(e) => return .Err(web_kit.AppError.Internal("captcha canvas failed: " + e.ToString()))
-	}
-	canvas.FillLinearGradient(0, 0, 128, 42, img.Color.Rgb(240u8, 249u8, 255u8), img.Color.Rgb(224u8, 242u8, 254u8), true)
+	var canvas = draw2d.CanvasRgba.NewFilled(CAPTCHA_WIDTH, CAPTCHA_HEIGHT, draw2d.Rgb(248, 250, 252))
+	FillLinearGradient(var canvas, 0, 0, CAPTCHA_WIDTH, CAPTCHA_HEIGHT, draw2d.Rgb(240, 249, 255), draw2d.Rgb(224, 242, 254), true)
 
 	// Draw deterministic CSPRNG-seeded interference lines.
 	var li: I64 = 0
@@ -50,7 +84,7 @@ pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! web_kit.AppError {
 		let y0 = (rnd[8 + li] as I64 % 38 + 2) as F64
 		let x1 = (80 + rnd[12 + li] as I64 % 46) as F64
 		let y1 = (rnd[4 + li] as I64 % 38 + 2) as F64
-		canvas.DrawLineAA(x0, y0, x1, y1, img.Color.Rgb(14u8, 165u8, 233u8))
+		canvas.DrawLineAA(x0, y0, x1, y1, 1.0, draw2d.Rgb(14, 165, 233))
 		li += 1
 	}
 
@@ -60,17 +94,29 @@ pub fun GenerateCaptcha(cs: CacheService) -> CaptchaImage ! web_kit.AppError {
 		let ch = code.Slice(ci, ci + 1)
 		let yOff = 8 + rnd[8 + ci] as I64 % 9
 		let xOff = 14 + ci * 26
-		canvas.DrawAsciiText(xOff, yOff, ch, 3, img.Color.Rgb(15u8, 23u8, 42u8))
+		canvas.DrawText(xOff, yOff, ch, draw2d.Rgb(15, 23, 42), 3)
 		ci += 1
 	}
 
-	let image = match canvas.IntoImage() {
-		.Ok(im) => im
-		.Err(e) => return .Err(web_kit.AppError.Internal("captcha image build failed: " + e.ToString()))
+	let packed = canvas.Pixels()
+	let rgbaBytes: List[U8] = List[U8].WithCapacity(packed.Len() * 4)
+	var pi: I64 = 0
+	for pi < packed.Len() {
+		let c = packed[pi]
+		rgbaBytes.Push(draw2d.RgbaToR(c))
+		rgbaBytes.Push(draw2d.RgbaToG(c))
+		rgbaBytes.Push(draw2d.RgbaToB(c))
+		rgbaBytes.Push(draw2d.RgbaToA(c))
+		pi += 1
 	}
-	let pngBytes = match image.Encode(.Png) {
+
+	let im = match image.Image.FromPixels(CAPTCHA_WIDTH, CAPTCHA_HEIGHT, rgbaBytes) {
+		.Ok(v) => v
+		.Err(e) => return .Err(web_kit.AppError.Internal("captcha image build failed: " + e))
+	}
+	let pngBytes = match image.EncodePng(im) {
 		.Ok(bs) => bs
-		.Err(e) => return .Err(web_kit.AppError.Internal("captcha png encode failed: " + e.ToString()))
+		.Err(e) => return .Err(web_kit.AppError.Internal("captcha png encode failed: " + e))
 	}
 	let b64 = encoding.Base64Encode(pngBytes.AsSlice())
 
