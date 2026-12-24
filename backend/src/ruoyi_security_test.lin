@@ -60,7 +60,10 @@ fun TestConcurrentDispatchUnderRace(t: ^testing.Test) {
 
 	var done: I64 = 0
 	for done < 4 {
-		let workerOk = <-ch
+		let workerOk = match <-ch {
+			.Some(v) => v
+			.None => false
+		}
 		t.Assert(workerOk, "concurrent worker request failed")
 		done += 1
 	}

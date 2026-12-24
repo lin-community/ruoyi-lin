@@ -1,7 +1,7 @@
 [package]
 name = "ruoyi_backend"
 version = "0.1.0"
-lin = ">=0.20.0"
+lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin enterprise RBAC backend compatible with RuoYi-Vue v3.9.2, built on web-kit and grove."
 description_zh = "基于 web-kit 与 grove 构建的纯 Lin 企业级 RBAC 后端，100% 兼容 RuoYi-Vue v3.9.2 REST 契约。"
