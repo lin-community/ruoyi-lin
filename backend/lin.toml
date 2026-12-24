@@ -9,7 +9,7 @@ license = "Apache-2.0"
 
 [dependencies]
 web_kit = { pkg = "lin-community/web-kit", version = ">=0.1.0" }
-"lin-community/grove" = ">=0.5.1"
+"lin-community/grove" = ">=0.5.2"
 "lin-community/draw2d" = ">=0.2.0"
 "lin-community/image" = ">=0.2.2"
 "lin-community/xlsx" = ">=0.1.0"
